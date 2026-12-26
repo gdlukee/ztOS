@@ -1359,6 +1359,7 @@ static int run_screen(const struct opts *o) {
 	uint64_t end_demo = o->demo ? start + (uint64_t)(o->demo_s * 1000) : 0;
 	const char *reason = NULL;
 	int reconnects = 0;
+	bool show = false;	/* painted, not sent to the panel yet */
 
 	for (;;) {
 		uint64_t now = now_ms();
@@ -1424,7 +1425,10 @@ static int run_screen(const struct opts *o) {
 				bool was = x.light;
 				float scale = x.scale;
 				ctx_layout(&x, &p, o->theme);
-				if (x.light != was || x.scale != scale) paint_full(&x);
+				if (x.light != was || x.scale != scale) {
+					paint_full(&x);
+					show = true;
+				}
 			}
 		}
 
@@ -1433,7 +1437,13 @@ static int run_screen(const struct opts *o) {
 		if (now - last_frame >= FRAME_MS) {
 			last_frame = now;
 			nrows = build_rows(rows, x.max_rows, now);
-			if (drawing) paint_rows(&x, rows, nrows);
+			if (drawing && (paint_rows(&x, rows, nrows) || show)) {
+				/* a DSI command mode panel (the Note9's) keeps its last
+				 * picture until it is sent a new one: writes to the
+				 * mapping alone never reach it */
+				ioctl(fb.fd, FBIOPAN_DISPLAY, &fb.v);
+				show = false;
+			}
 			publish(&x, rows, nrows);
 		}
 
