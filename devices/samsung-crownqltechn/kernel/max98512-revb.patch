@@ -1,0 +1,347 @@
+--- a/sound/soc/codecs/max98512-downstream/max98512.c
++++ b/sound/soc/codecs/max98512-downstream/max98512.c
+@@ -24,6 +24,46 @@
+ #include "max98512.h"
+ #include "maxim_dsm.h"
+ 
++/* Revision B: the same functions at other addresses (Samsung's table) */
++#define MAX98512B_R0036_AMP_VOL_CTRL	0x0036
++#define MAX98512B_R0037_AMP_DSP_CFG	0x0037
++#define MAX98512B_R003B_SPK_GAIN	0x003B
++#define MAX98512B_R003F_BOOST_CTRL0	0x003F
++#define MAX98512B_R0041_BOOST_CTRL1	0x0041
++#define MAX98512B_R0052_BROWNOUT_EN	0x0052
++#define MAX98512B_R0500_GLOBAL_SHDN	0x0500
++#define MAX98512B_R0501_SOFT_RESET	0x0501
++#define MAX98512B_R0600_REV_ID		0x0600
++
++static unsigned int max98512_remap(unsigned int reg, int revb)
++{
++	if (!revb)
++		return reg;
++
++	switch (reg) {
++	case 0x0020 ... 0x0028:
++		return reg + 3;
++	case 0x002B ... 0x004C:
++		return reg + 1;
++	case 0x004F ... 0x0053:
++		return reg + 2;
++	case 0x0058 ... 0x005F:
++		return reg - 2;
++	case 0x0070 ... 0x007F:
++		return reg - 18;
++	case 0x0080 ... 0x008D:
++		return reg - 13;
++	case 0x0400:
++		return MAX98512B_R0500_GLOBAL_SHDN;
++	case 0x0401:
++		return MAX98512B_R0501_SOFT_RESET;
++	case 0x0402:
++		return MAX98512B_R0600_REV_ID;
++	default:
++		return reg;
++	}
++}
++
+ #define DEBUG_MAX98512
+ #ifdef DEBUG_MAX98512
+ #define msg_maxim(format, args...) \
+@@ -176,9 +216,12 @@
+ int max98512_wrapper_read(struct max98512_priv *max98512,
+ 			  int speaker, unsigned int reg, unsigned int *val)
+ {
++	unsigned int reg_r = max98512_remap(reg, max98512->revb_r);
+ 	int ret = -999;
+ 	int count = 0;
+ 
++	reg = max98512_remap(reg, max98512->revb_l);
++
+ 	while (count++ < MAX_TRY_COUNT && ret != 0) {
+ 		switch (speaker) {
+ 		case MAX98512L:
+@@ -188,14 +231,14 @@
+ 		case MAX98512R:
+ 			if (max98512->pdata->sub_reg)
+ 				ret = max98512_regmap_read(max98512->regmap_r,
+-							   reg, val);
++							   reg_r, val);
+ 			break;
+ 		case MAX98512B:
+ 			ret = max98512_regmap_read(max98512->regmap_l,
+ 						   reg, val);
+ 			if (max98512->pdata->sub_reg)
+ 				ret = max98512_regmap_read(max98512->regmap_r,
+-							   reg, val);
++							   reg_r, val);
+ 			break;
+ 		default:
+ 			msg_maxim("Unknown type %d", speaker);
+@@ -213,9 +256,12 @@
+ int max98512_wrapper_write(struct max98512_priv *max98512,
+ 			   int speaker, unsigned int reg, unsigned int val)
+ {
++	unsigned int reg_r = max98512_remap(reg, max98512->revb_r);
+ 	int ret = -999;
+ 	int count = 0;
+ 
++	reg = max98512_remap(reg, max98512->revb_l);
++
+ 	while (count++ < MAX_TRY_COUNT && ret != 0) {
+ 		switch (speaker) {
+ 		case MAX98512L:
+@@ -225,14 +271,14 @@
+ 		case MAX98512R:
+ 			if (max98512->pdata->sub_reg)
+ 				ret = max98512_regmap_write(max98512->regmap_r,
+-							    reg, val);
++							    reg_r, val);
+ 			break;
+ 		case MAX98512B:
+ 			ret = max98512_regmap_write(max98512->regmap_l,
+ 						    reg, val);
+ 			if (max98512->pdata->sub_reg)
+ 				ret = max98512_regmap_write(max98512->regmap_r,
+-							    reg, val);
++							    reg_r, val);
+ 			break;
+ 		default:
+ 			msg_maxim("Unknown type %d", speaker);
+@@ -252,9 +298,12 @@
+ 			    int speaker, unsigned int reg, unsigned int mask,
+ 			    unsigned int val)
+ {
++	unsigned int reg_r = max98512_remap(reg, max98512->revb_r);
+ 	int ret = -999;
+ 	int count = 0;
+ 
++	reg = max98512_remap(reg, max98512->revb_l);
++
+ 	while (count++ < MAX_TRY_COUNT && ret != 0) {
+ 		switch (speaker) {
+ 		case MAX98512L:
+@@ -264,14 +313,14 @@
+ 		case MAX98512R:
+ 			if (max98512->pdata->sub_reg)
+ 				ret = regmap_update_bits(max98512->regmap_r,
+-							 reg, mask, val);
++							 reg_r, mask, val);
+ 			break;
+ 		case MAX98512B:
+ 			ret = regmap_update_bits(max98512->regmap_l,
+ 						 reg, mask, val);
+ 			if (max98512->pdata->sub_reg)
+ 				ret = regmap_update_bits(max98512->regmap_r,
+-							 reg, mask, val);
++							 reg_r, mask, val);
+ 			break;
+ 		default:
+ 			msg_maxim("Unknown type %d", speaker);
+@@ -1441,24 +1490,7 @@
+ 
+ static bool max98512_readable_register(struct device *dev, unsigned int reg)
+ {
+-	switch (reg) {
+-	case MAX98512_R0001_INT_RAW1 ... MAX98512_R0028_ICC_RX_EN_B:
+-	case MAX98512_R002B_ICC_TX_EN_A ... MAX98512_R002C_ICC_TX_EN_B:
+-	case MAX98512_R002D_ICC_HIZ_MANUAL_MODE
+-		... MAX98512_R004E_SQUELCH:
+-	case MAX98512_R004F_BROWNOUT_STATUS
+-		... MAX98512_R0053_BROWNOUT_LVL_HOLD:
+-	case MAX98512_R0058_BROWNOUT_LVL1_THRESH
+-		... MAX98512_R005F_BROWNOUT_AMP1_CLIP_MODE:
+-	case MAX98512_R0070_BROWNOUT_LVL1_CUR_LIMIT
+-		... MAX98512_R0088_BOOST_BYPASS_3:
+-	case MAX98512_R0400_GLOBAL_SHDN:
+-	case MAX98512_R0401_SOFT_RESET:
+-	case MAX98512_R0402_REV_ID:
+-		return true;
+-	default:
+-		return false;
+-	}
++	return reg <= MAX98512B_R0600_REV_ID;
+ };
+ 
+ static bool max98512_volatile_reg(struct device *dev, unsigned int reg)
+@@ -1482,6 +1514,10 @@
+ 			    MAX98512_R003E_BOOST_CTRL0, 0,
+ 			    max98512_boost_voltage_text);
+ 
++static SOC_ENUM_SINGLE_DECL(max98512b_boost_voltage,
++			    MAX98512B_R003F_BOOST_CTRL0, 0,
++			    max98512_boost_voltage_text);
++
+ static const char * const max98512_current_limit_text[] = {
+ 	"1.00A", "1.10A", "1.20A", "1.30A", "1.40A", "1.50A", "1.60A", "1.70A",
+ 	"1.80A", "1.90A", "2.00A", "2.10A", "2.20A", "2.30A", "2.40A", "2.50A",
+@@ -1493,6 +1529,10 @@
+ 			    MAX98512_R0040_BOOST_CTRL1, 1,
+ 			    max98512_current_limit_text);
+ 
++static SOC_ENUM_SINGLE_DECL(max98512b_current_limit,
++			    MAX98512B_R0041_BOOST_CTRL1, 1,
++			    max98512_current_limit_text);
++
+ static int max98512_pdm_gain_get(struct snd_kcontrol *kcontrol,
+ 				 struct snd_ctl_elem_value *ucontrol)
+ {
+@@ -1862,6 +1902,64 @@
+ #endif /* USE_DSM_UPDATE_CAL */
+ };
+ 
++static const struct snd_kcontrol_new max98512b_snd_controls[] = {
++	SOC_SINGLE_TLV("Speaker Volume", MAX98512B_R003B_SPK_GAIN,
++		       0, 6, 0,
++		       max98512_spk_tlv),
++	SOC_SINGLE_TLV("Digital Volume", MAX98512B_R0036_AMP_VOL_CTRL,
++		       0, (1 << MAX98512_AMP_VOL_WIDTH) - 1, 0,
++		       max98512_digital_tlv),
++	SOC_SINGLE("Amp DSP Switch", MAX98512B_R0052_BROWNOUT_EN,
++		   MAX98512_BROWNOUT_DSP_SHIFT, 1, 0),
++	SOC_SINGLE("Ramp Switch", MAX98512B_R0037_AMP_DSP_CFG,
++		   MAX98512_AMP_DSP_CFG_RMP_SHIFT, 1, 0),
++	SOC_SINGLE("Volume Location Switch", MAX98512B_R0036_AMP_VOL_CTRL,
++		   MAX98512_AMP_VOL_SEL_SHIFT, 1, 0),
++	SOC_ENUM("Boost Output Voltage", max98512b_boost_voltage),
++	SOC_ENUM("Current Limit", max98512b_current_limit),
++	SOC_SINGLE_EXT_TLV("Pdm Gain",
++			   MAX98512B_R003B_SPK_GAIN,
++			   MAX98512_PDM_GAIN_SHIFT,
++			   (1 << MAX98512_PDM_GAIN_WIDTH) - 1, 0,
++			   max98512_pdm_gain_get,
++			   max98512_pdm_gain_put,
++			   max98512_pdm_tlv),
++	SOC_SINGLE_EXT_TLV("Rcv Digital Gain",
++			   MAX98512B_R0036_AMP_VOL_CTRL,
++			   0,
++			   (1 << MAX98512_AMP_VOL_WIDTH) - 1, 0,
++			   max98512_rcv_digital_gain_get,
++			   max98512_rcv_digital_gain_put,
++			   max98512_digital_tlv),
++	SOC_ENUM_EXT("PDM_L_CH_0", max98512_enum[0],
++		     max98512_get_pdm_l_zero, max98512_put_pdm_l_zero),
++	SOC_ENUM_EXT("PDM_L_CH_1", max98512_enum[1],
++		     max98512_get_pdm_l_one, max98512_put_pdm_l_one),
++
++	SOC_ENUM_EXT("One Stop Mode", max98512_enum[2],
++		     max98512_one_stop_mode_get, max98512_one_stop_mode_put),
++	SOC_ENUM_EXT("Boost Bypass Mode", max98512_enum[3],
++		     max98512_boost_mode_get, max98512_boost_mode_put),
++	SOC_ENUM_EXT("SPK Analog Left Gain", max98512_enum[4],
++		     max98512_analog_gain_l_get, max98512_analog_gain_l_put),
++	SOC_ENUM_EXT("SPK Analog Right Gain", max98512_enum[5],
++		     max98512_analog_gain_r_get, max98512_analog_gain_r_put),
++	SOC_ENUM_EXT("SPK Analog Mute", max98512_enum[6],
++		     max98512_analog_mute_get, max98512_analog_mute_put),
++	SOC_SINGLE_EXT("Spk AmpL Power", SND_SOC_NOPM, 0, 1, 0,
++		       max98512_get_amp_l_status, max98512_set_amp_l_status),
++	SOC_SINGLE_EXT("Safety mode", SND_SOC_NOPM, 0, 1, 0,
++		       max98512_get_thermal_min_gain_status, max98512_set_thermal_min_gain_status),
++#ifdef USE_DSM_LOG
++	SOC_SINGLE_EXT("DSM LOG", SND_SOC_NOPM, 0, 3, 0,
++		       max98512_get_dump_status, max98512_set_dump_status),
++#endif /* USE_DSM_LOG */
++#ifdef USE_DSM_UPDATE_CAL
++	SOC_SINGLE_EXT("DSM SetParam", SND_SOC_NOPM, 0, 1, 0,
++		       max98512_get_dsm_param, max98512_set_dsm_param),
++#endif /* USE_DSM_UPDATE_CAL */
++};
++
+ static struct snd_soc_dai_driver max98512_dai[] = {
+ 	{
+ 		.name = "max98512-aif1",
+@@ -1910,7 +2008,9 @@
+ 
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(4,18,0)
+ 	ret = snd_soc_add_component_controls(codec,
+-		max98512_snd_controls, ARRAY_SIZE(max98512_snd_controls));
++		max98512->revb_l ? max98512b_snd_controls : max98512_snd_controls,
++		max98512->revb_l ? ARRAY_SIZE(max98512b_snd_controls) :
++				   ARRAY_SIZE(max98512_snd_controls));
+ #else
+ 	ret = snd_soc_add_codec_controls(codec, max98512_snd_controls,
+ 					 ARRAY_SIZE(max98512_snd_controls));
+@@ -2117,6 +2217,33 @@
+ 	/* voltage, current slot configuration */
+ 	max98512_adc_config(max98512);
+ 
++	if (max98512->revb_l || max98512->revb_r) {
++		static const struct { u16 reg; u8 val; } revb_init[] = {
++			{ 0x000A, 0x00 }, { 0x000B, 0x00 }, { 0x0010, 0x00 },
++			{ 0x0021, 0x00 }, { 0x0022, 0x22 }, { 0x003B, 0x05 },
++			{ 0x005E, 0x00 }, { 0x0081, 0x00 }, { 0x0082, 0x00 },
++			{ 0x0083, 0x00 },
++		};
++		int i;
++
++		for (i = 0; i < ARRAY_SIZE(revb_init); i++)
++			max98512_wrapper_write(max98512, MAX98512B,
++					       revb_init[i].reg, revb_init[i].val);
++
++		/* boost bypass: automatic */
++		pdata->boost_mode = 0;
++		max98512_wrapper_write(max98512, MAX98512B,
++				       MAX98512_R0087_BOOST_BYPASS_2, 0x00);
++	}
++	if (max98512->revb_l) {
++		max98512_wrapper_write(max98512, MAX98512L, 0x001E, 0x40);
++		max98512_wrapper_write(max98512, MAX98512L, 0x001F, 0x03);
++	}
++	if (max98512->revb_r) {
++		max98512_wrapper_write(max98512, MAX98512R, 0x001E, 0x41);
++		max98512_wrapper_write(max98512, MAX98512R, 0x001F, 0x03);
++	}
++
+ #if defined(USE_DSM_LOG) || defined(USE_DSM_UPDATE_CAL)
+ 	if (!g_class)
+ 		g_class = class_create(class_name_log);
+@@ -2152,7 +2279,7 @@
+ static const struct regmap_config max98512_regmap = {
+ 	.reg_bits = 16,
+ 	.val_bits = 8,
+-	.max_register = MAX98512_R0402_REV_ID,
++	.max_register = MAX98512B_R0600_REV_ID,
+ 	.reg_defaults = max98512_reg,
+ 	.num_reg_defaults = ARRAY_SIZE(max98512_reg),
+ 	.readable_reg = max98512_readable_register,
+@@ -2415,6 +2542,29 @@
+ 		}
+ 	}
+ 
++	{
++		unsigned int id_a = 0, id_b = 0;
++
++		max98512_wrapper_read(max98512, MAX98512L, 0x0402, &id_a);
++		if (id_a < 0x40) {
++			max98512_wrapper_read(max98512, MAX98512L, 0x0600, &id_b);
++			max98512->revb_l = id_b >= 0x40;
++		}
++		dev_info(&i2c->dev, "left: id 0x%02x/0x%02x, rev %c\n",
++			 id_a, id_b, max98512->revb_l ? 'B' : 'A');
++		if (max98512->mono_stereo) {
++			id_a = 0;
++			id_b = 0;
++			max98512_wrapper_read(max98512, MAX98512R, 0x0402, &id_a);
++			if (id_a < 0x40) {
++				max98512_wrapper_read(max98512, MAX98512R, 0x0600, &id_b);
++				max98512->revb_r = id_b >= 0x40;
++			}
++			dev_info(&i2c->dev, "right: id 0x%02x/0x%02x, rev %c\n",
++				 id_a, id_b, max98512->revb_r ? 'B' : 'A');
++		}
++	}
++
+ 	/* voltage/current slot configuration */
+ 	if (max98512->mono_stereo) {
+ 		if (max98512->regmap_r && max98512->regmap_l)
+--- a/sound/soc/codecs/max98512-downstream/max98512.h
++++ b/sound/soc/codecs/max98512-downstream/max98512.h
+@@ -409,6 +409,8 @@
+ };
+ 
+ struct max98512_priv {
++	int revb_l;
++	int revb_r;
+ 	struct device *i2c_dev;
+ 	struct i2c_client *sub_i2c;
+ 	struct regmap *regmap_l;

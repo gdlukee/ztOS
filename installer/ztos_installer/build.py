@@ -173,7 +173,7 @@ fi
 if [ "$TARGET" = starqltechn ]; then
 	# its ModemManager daemon is rebuilt with a fix (userspace/build.sh) and
 	# loads the package's plugins: both of the same version
-	sed -i 's/^IgnorePkg *=.*/& modemmanager libmm-glib/' "$R/etc/pacman.conf"
+	sed -i 's/^IgnorePkg *=.*/&/' "$R/etc/pacman.conf"
 fi
 
 step "setting up package signing keys"
