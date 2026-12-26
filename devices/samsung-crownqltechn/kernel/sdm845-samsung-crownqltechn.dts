@@ -77,7 +77,8 @@
 		regulator-name = "slpi";
 
 		enable-active-high;
-		gpio = <&tlmm 8 GPIO_ACTIVE_HIGH>;
+		/* PM8998 GPIO 1 on the Note9; the S9 has it on TLMM 8 */
+		gpio = <&pm8998_gpios 1 GPIO_ACTIVE_HIGH>;
 	};
 
 	vib_regulator: gpio-regulator {
@@ -1030,6 +1031,14 @@
 };
 
 &pm8998_gpios {
+	slpi_ldo_active_state: slpi-ldo-active-state {
+		pins = "gpio1";
+		function = "normal";
+		power-source = <0>;
+		input-disable;
+		output-high;
+	};
+
 	pmic_int_default: pmic-int-default-state {
 		pins = "gpio11";
 		function = "normal";
@@ -1121,13 +1130,6 @@
 		pins = "gpio126";
 		function = "gpio";
 		bias-pull-up;
-	};
-
-	slpi_ldo_active_state: slpi-ldo-active-state {
-		pins = "gpio8";
-		function = "gpio";
-		drive-strength = <2>;
-		bias-disable;
 	};
 
 	touch_irq_state: touch-irq-state {
