@@ -1,0 +1,175 @@
+#!/bin/bash
+# Update ztOS's own programs on a Galaxy Note9, or put the old ones back.
+# Runs on the phone, from the unpacked package:
+#
+#   sudo ./note9-ztos-update check      look only, change nothing
+#   sudo ./note9-ztos-update install    back up, install, offer a restart
+#   sudo note9-ztos-update undo         undo the last update, offer a restart
+#   note9-ztos-update status
+#
+# Only files are replaced: no partition is written, and the kernel, firmware,
+# modem, Wi-Fi settings and packages are not touched.
+set -euo pipefail
+STATE=/var/lib/note9-update
+OLDUNIT=ztoscoresensorframework.service NEWUNIT=ztoscoru.service
+HERE=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
+
+die() { echo "stopped: $*" >&2; exit 1; }
+sum() {
+	local h
+	if [ -L "$1" ]; then echo "link:$(readlink "$1")"
+	elif [ -f "$1" ]; then read -r h _ < <(sha256sum < "$1"); echo "$h"
+	else echo -; fi
+}
+root() { [ "$(id -u)" = 0 ] || die "run this with sudo"; }
+restart() {
+	[ -t 0 ] && [ -d /run/systemd/system ] || { echo "Restart the phone to finish."; return; }
+	read -rp "Save anything open on the phone, then press Enter to restart it (Ctrl-C to restart later) "
+	systemctl reboot
+}
+# put FROM TO: replace in one step, so a cut never leaves half a file and a
+# running program keeps its old copy until the restart
+put() {
+	mkdir -p "$(dirname "$2")"
+	rm -f "$2.note9-new"
+	cp -a --no-preserve=ownership "$1" "$2.note9-new"
+	chown -h 0:0 "$2.note9-new"
+	mv -fT "$2.note9-new" "$2"
+}
+enabled() { systemctl is-enabled "$1" 2>/dev/null || true; }
+
+check() {
+	root
+	[ -f "$HERE/files.list" ] || die "run this from the unpacked package"
+	( cd "$HERE" && sha256sum --quiet -c SHA256SUMS ) || die "the package is damaged, copy it again"
+	if [ -r /proc/device-tree/compatible ]; then
+		tr '\0' '\n' < /proc/device-tree/compatible | grep -qx samsung,crownqltechn || die "this is not a Note9 (crownqltechn)"
+	elif [ "${NOTE9_TEST:-}" != 1 ]; then
+		die "cannot tell which phone this is"
+	fi
+	local need free kind new base f now bad=0 miss
+	need=$(( $(du -sk "$HERE/files" | cut -f1) * 3 + 51200 ))
+	free=$(df -Pk /var/lib | awk 'NR==2 {print $4}')
+	[ "$free" -gt "$need" ] || die "not enough space: $((need / 1024)) MB needed, $((free / 1024)) MB free"
+	TODO=() KEEP=()
+	while IFS=$'\t' read -r kind new base f; do
+		[ "$(sum "$HERE/files/$f")" = "$new" ] || die "the package is damaged ($f), copy it again"
+		now=$(sum "/$f")
+		[ "$now" = "$new" ] && continue
+		[ ! -d "/$f" ] || [ -L "/$f" ] || die "/$f is a folder here"
+		# a settings file changed on this phone stays as it is (one an
+		# earlier update installed is not a change)
+		if [ "$kind" = text ] && [ "$now" != - ] && [ "$now" != "$base" ] &&
+			! grep -qxF "$now	$f" "$STATE/known" 2>/dev/null; then
+			KEEP+=("$f"); continue
+		fi
+		TODO+=("$f")
+		if [ "$kind" = elf ]; then
+			miss=$(ldd "$HERE/files/$f" 2>&1 | grep -E 'not found|not a dynamic|cannot execute' || true)
+			[ -z "$miss" ] || { echo "/$f cannot run here:"; echo "$miss"; bad=1; }
+		fi
+	done < "$HERE/files.list"
+	[ $bad = 0 ] || die "nothing was changed: the phone's libraries do not fit this package"
+	# these two must arrive together with the new watchdog
+	for f in "${KEEP[@]}"; do
+		case $f in etc/ztoscoru/*|etc/systemd/system/$NEWUNIT) die "/$f was changed by hand, look at it first" ;; esac
+	done
+	echo "ztOS $(cat "$HERE/ztos-version") ($(cat "$HERE/version")): ${#TODO[@]} files to install"
+	for f in "${KEEP[@]}"; do echo "  keeping your own version of /$f"; done
+}
+
+install_() {
+	check
+	[ ${#TODO[@]} -gt 0 ] || { echo "already up to date"; exit 0; }
+	local f b user home
+	b=$STATE/$(date +%Y%m%d-%H%M%S)
+	mkdir -p "$b/old" "$b/config"; chmod 711 "$STATE"; chmod 700 "$b"	# (status works without sudo)
+
+	echo "backing up to $b"
+	for f in "${TODO[@]}"; do
+		if [ -e "/$f" ] || [ -L "/$f" ]; then
+			mkdir -p "$b/old/$(dirname "$f")"; cp -a "/$f" "$b/old/$f"
+			[ "$(sum "/$f")" = "$(sum "$b/old/$f")" ] || die "could not back up /$f; nothing was changed"
+			echo "$f" >> "$b/replaced"
+		else
+			echo "$f" >> "$b/added"
+		fi
+	done
+	touch "$b/replaced" "$b/added"
+	printf '%s %s\n' "$OLDUNIT" "$(enabled $OLDUNIT)" "$NEWUNIT" "$(enabled $NEWUNIT)" > "$b/units"
+	user=$(. /etc/ztos/user.conf 2>/dev/null; echo "${ZTOS_USER:-}") home=
+	[ -z "$user" ] || home=$(getent passwd "$user" | cut -d: -f6)
+	if [ -n "$home" ] && [ -d "$home/.config/ztmetro" ]; then
+		cp -a "$home/.config/ztmetro" "$b/config/"; echo "$home" > "$b/home"
+	fi
+	cat "$HERE/version" > "$b/version"
+	[ "$HERE/note9-ztos-update" -ef /usr/local/sbin/note9-ztos-update ] ||
+		put "$HERE/note9-ztos-update" /usr/local/sbin/note9-ztos-update
+	[ ! -L "$STATE/current" ] || readlink "$STATE/current" > "$b/previous"
+	cut -f2,4 "$HERE/files.list" >> "$STATE/known"
+	touch "$b/complete"
+	ln -sfnT "$b" "$STATE/current"
+	sync
+
+	echo "installing"
+	for f in "${TODO[@]}"; do put "$HERE/files/$f" "/$f"; done
+	for f in "${KEEP[@]}"; do
+		mkdir -p "$b/not-installed/$(dirname "$f")"; cp -a "$HERE/files/$f" "$b/not-installed/$f"
+	done
+	# the hardware watchdog has a new name; never both at once
+	if [ "$(enabled $OLDUNIT)" = enabled ]; then
+		systemctl enable $NEWUNIT 2>/dev/null
+		systemctl disable $OLDUNIT 2>/dev/null
+	fi
+	for f in "${TODO[@]}"; do
+		[ "$(sum "/$f")" = "$(sum "$HERE/files/$f")" ] || die "/$f did not install properly; run: sudo note9-ztos-update undo"
+	done
+	sync
+	echo "installed and checked. To go back: sudo note9-ztos-update undo"
+	restart
+}
+
+undo() {
+	root
+	[ -L "$STATE/current" ] || die "there is no update to undo"
+	local b f unit was home
+	b=$(readlink -f "$STATE/current")
+	[ -f "$b/complete" ] || die "the backup in $b is not complete"
+	echo "putting back the files from before $(cat "$b/version")"
+	while IFS= read -r f; do put "$b/old/$f" "/$f"; done < "$b/replaced"
+	while read -r unit was; do
+		case $was in
+		enabled) systemctl enable "$unit" 2>/dev/null ;;
+		*) systemctl disable "$unit" 2>/dev/null || true ;;
+		esac
+	done < "$b/units"
+	while IFS= read -r f; do rm -f "/$f"; done < "$b/added"
+	# the new watchdog renames this folder when it first starts
+	if [ -d /var/lib/ztoscoru ] && [ ! -e /var/lib/ztoscsf ] && grep -q "^$OLDUNIT enabled" "$b/units"; then
+		systemctl stop $NEWUNIT 2>/dev/null || true
+		mv /var/lib/ztoscoru /var/lib/ztoscsf
+	fi
+	if [ -f "$b/home" ]; then
+		home=$(cat "$b/home")
+		rm -rf "$b/config-after"
+		[ ! -d "$home/.config/ztmetro" ] || cp -a "$home/.config/ztmetro" "$b/config-after"
+		cp -a "$b/config/ztmetro/." "$home/.config/ztmetro/"
+	fi
+	while IFS= read -r f; do
+		[ "$(sum "/$f")" = "$(sum "$b/old/$f")" ] || die "/$f did not go back properly; run undo again"
+	done < "$b/replaced"
+	if [ -f "$b/previous" ]; then ln -sfnT "$(cat "$b/previous")" "$STATE/current"; else rm -f "$STATE/current"; fi
+	mv "$b" "$b.undone"
+	sync
+	echo "done: the old version is back"
+	restart
+}
+
+case ${1:-} in
+check) check ;;
+install) install_ ;;
+undo) undo ;;
+status)
+	if [ -L "$STATE/current" ]; then echo "updated; backup in $(readlink "$STATE/current")"; else echo "no update installed"; fi ;;
+*) sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac

@@ -1,0 +1,81 @@
+# Updating ztOS on a Note9 that already runs it
+
+This replaces ztOS's own programs over SSH: no flashing, nothing is erased.
+The kernel, firmware, modem, Wi-Fi settings and installed packages stay as
+they are. `<phone>` below is `user@address`.
+
+## Update
+
+On the computer:
+
+```sh
+devices/samsung-crownqltechn/update/build-update.sh
+scp out/note9-ztos-update-*.tar <phone>:
+```
+
+Look first (this changes nothing), then install:
+
+```sh
+ssh -t <phone> 'tar xf note9-ztos-update-*.tar && sudo note9-ztos-update/note9-ztos-update check'
+ssh -t <phone> 'sudo note9-ztos-update/note9-ztos-update install'
+```
+
+Everything it replaces is saved in `/var/lib/note9-update` first. A settings
+file you changed on the phone is kept, and it tells you which.
+
+Keep the phone charged above 50 % and don't switch it off while it installs.
+
+## Going back
+
+If the screen stays black but the phone is still on Wi-Fi:
+
+```sh
+ssh -t <phone> 'sudo note9-ztos-update undo'
+```
+
+The phone switches Wi-Fi off five minutes after the screen, so if it can't be
+reached, press power once or plug in a charger and try again.
+
+## The boot screen
+
+The ztOS logo with a live list of what's starting. To turn it off or on again:
+
+```sh
+ssh -t <phone> 'sudo touch /etc/ztos/nosplash'
+ssh -t <phone> 'sudo rm -f /etc/ztos/nosplash'
+```
+
+## If Wi-Fi is gone too
+
+From recovery, with the cable in. This only touches the Linux system on user
+data.
+
+1. Hold Volume Down + Power until the phone goes black, then straight away hold
+   Volume Up + Bixby + Power until recovery shows.
+2. Check that this prints `/dev/block/sda29`. **Stop if it prints anything else.**
+
+   ```sh
+   adb shell 'readlink -f /dev/block/by-name/userdata'
+   ```
+3. Open the system:
+
+   ```sh
+   adb shell 'umount /data 2>/dev/null; mkdir -p /tmp/zr && mount -t ext4 /dev/block/sda29 /tmp/zr && mount --bind /dev /tmp/zr/dev && mount -t proc proc /tmp/zr/proc && echo ready'
+   ```
+4. Once it says `ready`, put the old version back:
+
+   ```sh
+   adb shell 'chroot /tmp/zr /usr/bin/env PATH=/usr/local/sbin:/usr/local/bin:/usr/bin /usr/bin/bash /usr/local/sbin/note9-ztos-update undo'
+   ```
+5. When it says `done: the old version is back`, restart:
+
+   ```sh
+   adb shell 'sync; umount /tmp/zr/proc /tmp/zr/dev /tmp/zr; reboot'
+   ```
+
+## Not included yet
+
+- **Screen rotation.** The code is in the new shell, but turned off. It needs a
+  helper that's set up for this phone first.
+- **The crash-restart policy**, which is untried on this phone.
+- **Android (Waydroid)** changes.
