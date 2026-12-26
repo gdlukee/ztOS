@@ -45,6 +45,12 @@ ssh -t <phone> 'sudo touch /etc/ztos/nosplash'
 ssh -t <phone> 'sudo rm -f /etc/ztos/nosplash'
 ```
 
+## Screen rotation
+
+The screen turns with the phone. Rotation lock in quick settings keeps it
+upright. Some apps, like the phone and the camera, always stay upright. To turn
+it off for good, put `rotation = off` in `~/.config/ztmetro/config` and restart.
+
 ## If Wi-Fi is gone too
 
 From recovery, with the cable in. This only touches the Linux system on user
@@ -75,7 +81,5 @@ data.
 
 ## Not included yet
 
-- **Screen rotation.** The code is in the new shell, but turned off. It needs a
-  helper that's set up for this phone first.
 - **The crash-restart policy**, which is untried on this phone.
 - **Android (Waydroid)** changes.

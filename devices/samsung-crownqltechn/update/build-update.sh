@@ -38,7 +38,7 @@ chmod +x "$W/bin/"*
 # stage COMMIT OUT: what a system built from COMMIT would have in these places,
 # laid down in the installer's order (shell, common files, this phone's files)
 stage() {
-	local rev=$1 out=$2 src=$W/src
+	local rev=$1 out=$2 src=$2.src
 	echo "building $rev (log: $out.log)"
 	rm -rf "$src"; mkdir -p "$src" "$out"
 	# (before the Note9 had a folder, its image was made with the S9's)
@@ -46,7 +46,7 @@ stage() {
 	git cat-file -e "$rev:$dev" 2>/dev/null || dev=devices/samsung-starqltechn
 	git archive "$rev" ztmetro ial os rootfs $dev VERSION | tar -x -C "$src"
 	sed -i -E 's#(^|[[:space:]])/(usr|etc)/#\1$(DESTDIR)/\2/#g' "$src/ztmetro/Makefile"
-	( cd "$src/ztmetro" && PATH=$W/bin:$PATH make -j"$(nproc)" CC=xcc CXX="xcc --driver-mode=g++" CFLAGS=-O2 \
+	( cd "$src/ztmetro" && PATH=$W/bin:$PATH make -j"$(( ($(nproc) + 1) / 2 ))" CC=xcc CXX="xcc --driver-mode=g++" CFLAGS=-O2 \
 		HOST_MACHINE=b700 HOST_ELF=b700 ZTMETRO_COMMIT="$(git -C "$TOP" rev-parse --short "$rev")" \
 		DESTDIR="$out" install install-browser ) > "$out.log" 2>&1 ||
 		{ tail -20 "$out.log" >&2; echo "$rev did not build" >&2; exit 1; }
@@ -57,8 +57,10 @@ stage() {
 	# /etc/os-release is a link to this one, as in every Arch system
 	mkdir -p "$out/usr/lib"; mv "$out/etc/os-release" "$out/usr/lib/os-release"
 }
-stage "$BASE" "$W/old"
-stage HEAD "$W/new"
+stage "$BASE" "$W/old" & old=$!
+stage HEAD "$W/new" & new=$!
+wait $old || exit 1
+wait $new || exit 1
 
 # Not in this package:
 #  zrn-crash*           a restart policy for every service, untried here

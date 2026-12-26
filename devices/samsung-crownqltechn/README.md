@@ -1,7 +1,8 @@
 # ztOS on the Samsung Galaxy Note9, Snapdragon (crownqltechn)
 
-Mainline Linux on the Snapdragon 845 Note9, built on top of the
-[Galaxy S9 port](../samsung-starqltechn/README.md). Everything here was tried
+Mainline Linux on the Snapdragon 845 Note9, currently on ztOS 0.2.3. It follows
+the [main ztOS repo](https://github.com/Zerone-Laboratories/ztOS) and started from
+the [Galaxy S9 port](../samsung-starqltechn/README.md). Everything here was tried
 on one phone, an **SM-N9600**. It's a work in progress, so don't expect a
 daily driver yet.
 
@@ -27,14 +28,17 @@ daily driver yet.
 | Headphones (3.5 mm) | Works | |
 | Microphones | Works | Top and bottom |
 | Sensors | Works | Accelerometer, light, proximity, magnetometer, compass |
+| Screen rotation | Works | Some apps always stay upright, see below |
+| Boot screen | Works | The ztOS logo with a live list of what's starting |
 | Battery level | Works | |
-| Charging | Partial | Works, but slowly (0.5 A) |
+| Charging | Partial | Between 0.5 and 1.2 A so far, no fast charging |
+| Notification light | Works | Red while charging, green when full, blinks red when low |
 | Sleep | Not working | The screen turns off but the phone never really sleeps, so the battery drains |
 | USB | Not working | The computer doesn't see the phone at all |
 | S Pen | Not started | |
 | Cameras | Not started | No mainline drivers for them |
 
-Not tried yet: SMS, GPS, microSD, the notification light.
+Not tried yet: SMS, GPS, microSD.
 
 ## What's different from the S9
 
@@ -48,6 +52,26 @@ Not tried yet: SMS, GPS, microSD, the notification light.
   and froze the screen for 1.5 seconds on wake-up. One
   [driver option](phone/etc/modprobe.d/note9-wifi-direct-off.conf) fixes it.
 
+- **The display only shows a new picture when it's told to**, so the boot
+  screen has to ask for a refresh whenever its list changes.
+- **Screen rotation** has [its own helper](overlay/usr/local/bin/zrn-iio-orient).
+  It only uses the motion sensor while the screen is on and rotation isn't locked.
+  The sensor sits a quarter turn round in this phone, so upright reads as "left-up".
+
+## Keeping up with ztOS
+
+`main` here is an untouched copy of the main ztOS repo, and the Note9 work is on
+`starqltechn-port`. To bring in what's new:
+
+```sh
+git remote add upstream https://github.com/Zerone-Laboratories/ztOS.git  # once
+git fetch upstream
+git switch starqltechn-port
+git merge upstream/main
+```
+
+Then build an update for the phone, see [`update/`](update/README.md).
+
 ## What's where
 
 | | |
@@ -56,6 +80,7 @@ Not tried yet: SMS, GPS, microSD, the notification light.
 | [`boot/`](boot/) | Builds the boot image |
 | [`initramfs/`](initramfs/) | The first bit of Linux that runs, which finds the system |
 | [`phone/`](phone/) | Settings changed on the phone itself. The build doesn't install these yet |
+| [`update/`](update/) | Updates a phone that already runs ztOS, with an undo |
 | `overlay/`, `vendor/` | Mostly the S9's, and they work here too |
 
 `sdm845-samsung-crownqltechn.dts` is the device tree to edit, and
@@ -72,7 +97,7 @@ go into both.
 
 ## Thanks
 
-To [Davitekk's S9 port](https://github.com/Davitekk/ztOS), which this is
-based on, [sdm845-mainline](https://gitlab.com/sdm845-mainline/linux),
+To [Zerone Laboratories](https://github.com/Zerone-Laboratories/ztOS) for ztOS,
+[Davitekk's S9 port](https://github.com/Davitekk/ztOS), which this started from, [sdm845-mainline](https://gitlab.com/sdm845-mainline/linux),
 postmarketOS, and the
 [Galaxy S9+ mainline port](https://github.com/SheroAbi/galaxy-s9plus-mainline-linux).

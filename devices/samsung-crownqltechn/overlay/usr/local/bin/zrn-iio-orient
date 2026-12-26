@@ -1,0 +1,171 @@
+#!/usr/bin/python3 -I
+# zrn-iio-orient, the Note9's own: turns the screen with the phone.
+#
+# iio-sensor-proxy says which edge is up, ztMETRO takes `orientation N` on its
+# control pipe (0 upright, 90 and 270 on its sides; it ignores 180, upside
+# down). ztmetro-session starts whatever has this name. The stock one is for
+# a tablet with a sideways panel and keeps the accelerometer on all the time;
+# this one only while the screen is on, `rotation` is on and the lock is off.
+#
+# Off for good: `rotation = off` in ~/.config/ztmetro/config.
+import errno
+import os
+import sys
+
+os.environ["GIO_USE_VFS"] = "local"      # plain files only, no gvfs started for them
+from gi.repository import Gio, GLib  # noqa: E402
+
+NAME = PATH_IF = "net.hadess.SensorProxy"
+PATH = "/net/hadess/SensorProxy"
+# The accelerometer sits a quarter turn round in this phone: its x points at
+# the top edge and its y at the left one, so held upright is "left-up" to
+# iio-sensor-proxy (measured on an SM-N9600). What it says: the edge really up.
+EDGES = {"left-up": 0, "normal": 90, "bottom-up": 270, "right-up": 180}
+
+runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+CTL = os.environ.get("ZRN_ORIENT_CTL", f"{runtime}/ztmetro.ctl")
+STATUS = os.environ.get("ZRN_ORIENT_STATUS", "/run/zrnperfd.status")
+CONFIG = os.path.expanduser("~/.config/ztmetro/config")
+
+
+def say(*words):
+    print("zrn-iio-orient:", *words, file=sys.stderr, flush=True)
+
+
+def values(path):
+    """key = value lines, the last one of a key counts"""
+    found = {}
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                key, eq, value = line.partition("=")
+                if eq and not key.lstrip().startswith("#"):
+                    found[key.strip()] = value.strip()
+    except OSError:
+        pass
+    return found
+
+
+class Orient:
+    def __init__(self):
+        self.bus = Gio.bus_get_sync(Gio.BusType.SYSTEM)
+        self.there = False      # iio-sensor-proxy is running
+        self.claimed = False
+        self.busy = False       # a claim or release is on its way
+        self.edge = None        # not yet taken by the shell
+        self.sending = 0
+        self.settling = 0
+        self.retry = 0
+        self.monitors = []
+        for path in (CONFIG, STATUS):
+            m = Gio.File.new_for_path(path).monitor_file(Gio.FileMonitorFlags.WATCH_MOVES, None)
+            m.connect("changed", self.changed)
+            self.monitors.append(m)
+        self.bus.signal_subscribe(NAME, "org.freedesktop.DBus.Properties", "PropertiesChanged",
+            PATH, PATH_IF, Gio.DBusSignalFlags.NONE, self.turned)
+        Gio.bus_watch_name_on_connection(self.bus, NAME, Gio.BusNameWatcherFlags.NONE,
+            self.appeared, self.vanished)
+
+    # -- when to listen
+    def wanted(self):
+        conf = values(CONFIG)
+        return (conf.get("rotation") in ("on", "1") and conf.get("rotation_lock") not in ("on", "1")
+            and values(STATUS).get("screen", "on") != "off")
+
+    def changed(self, *_):
+        # the shell reads its settings again just after they are written
+        if not self.settling:
+            self.settling = GLib.timeout_add(300, self.settled)
+
+    def settled(self):
+        self.settling = 0
+        self.update()
+        return GLib.SOURCE_REMOVE
+
+    def appeared(self, *_):
+        self.there, self.claimed, self.busy = True, False, False
+        self.update()
+
+    def vanished(self, *_):
+        self.there = self.claimed = self.busy = False
+
+    def update(self):
+        if not self.there or self.busy:
+            return
+        want = self.wanted()
+        if want == self.claimed:
+            return
+        self.busy = True
+        self.bus.call(NAME, PATH, PATH_IF, "ClaimAccelerometer" if want else "ReleaseAccelerometer",
+            None, None, Gio.DBusCallFlags.NONE, 10000, None, self.answered, want)
+
+    def answered(self, bus, result, want):
+        self.busy = False
+        try:
+            bus.call_finish(result)
+        except GLib.Error as e:
+            say("accelerometer:", e.message)
+            # refused while the session is not the active one yet, for example
+            if not self.retry:
+                self.retry = GLib.timeout_add_seconds(5, self.again)
+            return
+        self.claimed = want
+        say("accelerometer", "on" if want else "off")
+        if want:
+            self.ask()
+        else:
+            self.edge = None
+        self.update()       # it may have changed meanwhile
+
+    def again(self):
+        self.retry = 0
+        self.update()
+        return GLib.SOURCE_REMOVE
+
+    # -- what it says
+    def ask(self):
+        self.bus.call(NAME, PATH, "org.freedesktop.DBus.Properties", "Get",
+            GLib.Variant("(ss)", (PATH_IF, "AccelerometerOrientation")), None,
+            Gio.DBusCallFlags.NONE, 5000, None, self.asked)
+
+    def asked(self, bus, result):
+        try:
+            self.tell(bus.call_finish(result).unpack()[0])
+        except GLib.Error as e:
+            say("orientation:", e.message)
+
+    def turned(self, _bus, _sender, _path, _iface, _signal, params):
+        value = params.unpack()[1].get("AccelerometerOrientation")
+        if value is not None:
+            self.tell(value)
+
+    def tell(self, value):
+        # ("undefined" is lying flat: the screen stays as it is)
+        if not self.claimed or value not in EDGES:
+            return
+        self.edge = EDGES[value]
+        if not self.sending and self.send():
+            self.sending = GLib.timeout_add(1000, self.send)
+
+    def send(self):
+        """True: not taken, the shell is not reading yet; try again"""
+        if self.edge is not None:
+            try:
+                fd = os.open(CTL, os.O_WRONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+                try:
+                    os.write(fd, b"orientation %d\n" % self.edge)
+                finally:
+                    os.close(fd)
+            except OSError as e:
+                if e.errno in (errno.ENXIO, errno.ENOENT, errno.EAGAIN, errno.EPIPE):
+                    return GLib.SOURCE_CONTINUE
+                say("control pipe:", e.strerror)
+            self.edge = None
+        self.sending = 0
+        return GLib.SOURCE_REMOVE
+
+
+loop = GLib.MainLoop()
+# (stopped, its claim on the accelerometer ends with its connection)
+orient = Orient()
+loop.run()

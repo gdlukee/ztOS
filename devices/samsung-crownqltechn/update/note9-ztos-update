@@ -116,6 +116,13 @@ install_() {
 	for f in "${KEEP[@]}"; do
 		mkdir -p "$b/not-installed/$(dirname "$f")"; cp -a "$HERE/files/$f" "$b/not-installed/$f"
 	done
+	# the screen turns with the phone, unless this was ever set by hand
+	local conf=$home/.config/ztmetro/config
+	if [ -e "$HERE/files/usr/local/bin/zrn-iio-orient" ] && [ -n "$home" ] && [ -f "$conf" ] &&
+			! grep -qE '^[[:space:]]*rotation[[:space:]]*=' "$conf"; then
+		[ -z "$(tail -c1 "$conf")" ] || echo >> "$conf"
+		echo 'rotation = on' >> "$conf"
+	fi
 	# the hardware watchdog has a new name; never both at once
 	if [ "$(enabled $OLDUNIT)" = enabled ]; then
 		systemctl enable $NEWUNIT 2>/dev/null
