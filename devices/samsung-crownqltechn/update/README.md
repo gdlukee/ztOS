@@ -83,6 +83,9 @@ data.
 
 - **The [zrn SDK](https://github.com/Zerone-Laboratories/zrn-sdk)**, which the
   store needs, is built in at the version ztOS picked.
+- **`zrn` itself** comes from the
+  [store's repository](https://github.com/Zerone-Laboratories/ztOS-apprepo). The
+  one ztOS 0.2.3 picked can't open newer apps, like the current WhatsApp.
 - **System packages** ztOS has started using are added with `pacman` before
   anything else, so the phone needs internet. Nothing installed gets upgraded,
   and undo leaves them in place.

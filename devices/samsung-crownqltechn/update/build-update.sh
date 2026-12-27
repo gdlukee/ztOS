@@ -81,6 +81,10 @@ LEFT=$(git diff --name-only "$BASE" HEAD -- android/push android/atl prebuilts/z
 
 # zrn-sdk, what the store and its apps run on: a repository of its own, which
 # the installer puts in every image at a fixed commit. The same one here.
+#
+# Its zrn cannot read the store's newer packages (format 2). The one that can
+# moved to the store's repository, which says images should take it from there.
+STORE_COMMIT=65c225174c9babc6b96049a2dea268e6cc238838
 sdk() {
 	local out=$1 src=$W/zrn-sdk want
 	want=$(sed -n 's/^ZRN_SDK_COMMIT = "\([0-9a-f]\{40\}\)"$/\1/p' installer/ztos_installer/build.py)
@@ -89,7 +93,12 @@ sdk() {
 	( set -e; git init -q "$src"; cd "$src"
 	  git fetch -q --depth 1 https://github.com/Zerone-Laboratories/zrn-sdk "$want"
 	  git checkout -q --detach FETCH_HEAD; [ "$(git rev-parse HEAD)" = "$want" ]
-	  PATH=$W/bin:$PATH make install CC=xcc PREFIX=/usr DESTDIR="$out" ) > "$W/sdk.log" 2>&1 ||
+	  PATH=$W/bin:$PATH make install CC=xcc PREFIX=/usr DESTDIR="$out"
+	  rm "$out"/usr/lib/zrn-sdk/tools/zrnlib/*.py
+	  git init -q "$W/store"; cd "$W/store"
+	  git fetch -q --depth 1 https://github.com/Zerone-Laboratories/ztOS-apprepo $STORE_COMMIT
+	  git checkout -q --detach FETCH_HEAD; [ "$(git rev-parse HEAD)" = $STORE_COMMIT ]
+	  make -C client check; make -C client install PREFIX=/usr DESTDIR="$out" ) > "$W/sdk.log" 2>&1 ||
 		{ tail -20 "$W/sdk.log" >&2; echo "zrn-sdk did not build" >&2; return 1; }
 	find "$out" -name __pycache__ -prune -exec rm -rf {} +
 }
