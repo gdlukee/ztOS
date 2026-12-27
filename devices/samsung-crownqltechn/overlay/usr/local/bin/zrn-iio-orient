@@ -1,11 +1,16 @@
 #!/usr/bin/python3 -I
-# zrn-iio-orient, the Note9's own: turns the screen with the phone.
+# zrn-iio-orient, the Note9's own: turns the screen with the phone, and turns
+# it off at the ear in a call.
 #
 # iio-sensor-proxy says which edge is up, ztMETRO takes `orientation N` on its
 # control pipe (0 upright, 90 and 270 on its sides; it ignores 180, upside
 # down). ztmetro-session starts whatever has this name. The stock one is for
 # a tablet with a sideways panel and keeps the accelerometer on all the time;
 # this one only while the screen is on, `rotation` is on and the lock is off.
+#
+# In a call the shell takes `proximity near` and `proximity far` the same way,
+# from a daemon only the Exynos S9 has. Here it comes from iio-sensor-proxy,
+# and ModemManager says when a call is up: the sensor is off otherwise.
 #
 # Off for good: `rotation = off` in ~/.config/ztmetro/config.
 import errno
@@ -16,6 +21,8 @@ os.environ["GIO_USE_VFS"] = "local"      # plain files only, no gvfs started for
 from gi.repository import Gio, GLib  # noqa: E402
 
 NAME = PATH_IF = "net.hadess.SensorProxy"
+MM = "org.freedesktop.ModemManager1"
+IN_CALL = (1, 2, 4, 5)      # dialing, ringing out, active, held (MMCallState)
 PATH = "/net/hadess/SensorProxy"
 # The accelerometer sits a quarter turn round in this phone: its x points at
 # the top edge and its y at the left one, so held upright is "left-up" to
@@ -46,28 +53,85 @@ def values(path):
     return found
 
 
-class Orient:
-    def __init__(self):
-        self.bus = Gio.bus_get_sync(Gio.BusType.SYSTEM)
+class Sensor:
+    """One of iio-sensor-proxy's, claimed while wanted() says so"""
+    def __init__(self, bus, what, wanted, on, off):
+        self.bus, self.what = bus, what
+        self.wanted, self.on, self.off = wanted, on, off
         self.there = False      # iio-sensor-proxy is running
         self.claimed = False
         self.busy = False       # a claim or release is on its way
+        self.retry = 0
+
+    def service(self, there):
+        self.there, self.claimed, self.busy = there, False, False
+        self.update()
+
+    def update(self):
+        if not self.there or self.busy:
+            return
+        want = self.wanted()
+        if want == self.claimed:
+            return
+        self.busy = True
+        self.bus.call(NAME, PATH, PATH_IF, ("Claim" if want else "Release") + self.what,
+            None, None, Gio.DBusCallFlags.NONE, 10000, None, self.answered, want)
+
+    def answered(self, bus, result, want):
+        self.busy = False
+        try:
+            bus.call_finish(result)
+        except GLib.Error as e:
+            say(f"{self.what}:", e.message)
+            # refused while the session is not the active one yet, for example
+            if not self.retry:
+                self.retry = GLib.timeout_add_seconds(5, self.again)
+            return
+        self.claimed = want
+        say(self.what, "on" if want else "off")
+        if want:
+            self.on()
+        else:
+            self.off()
+        self.update()       # it may have changed meanwhile
+
+    def again(self):
+        self.retry = 0
+        self.update()
+        return GLib.SOURCE_REMOVE
+
+
+class Helper:
+    def __init__(self):
+        self.bus = Gio.bus_get_sync(Gio.BusType.SYSTEM)
         self.edge = None        # not yet taken by the shell
         self.sending = 0
         self.settling = 0
-        self.retry = 0
+        self.calls = set()      # ModemManager's, by path, while they are up
+        self.near = False
+        self.telling = 0
+        self.accel = Sensor(self.bus, "Accelerometer", self.turns, lambda: self.ask("AccelerometerOrientation"), self.forget)
+        self.prox = Sensor(self.bus, "Proximity", lambda: bool(self.calls), self.ear_on, self.ear_off)
         self.monitors = []
         for path in (CONFIG, STATUS):
             m = Gio.File.new_for_path(path).monitor_file(Gio.FileMonitorFlags.WATCH_MOVES, None)
             m.connect("changed", self.changed)
             self.monitors.append(m)
         self.bus.signal_subscribe(NAME, "org.freedesktop.DBus.Properties", "PropertiesChanged",
-            PATH, PATH_IF, Gio.DBusSignalFlags.NONE, self.turned)
+            PATH, PATH_IF, Gio.DBusSignalFlags.NONE, self.said)
+        self.bus.signal_subscribe(MM, MM + ".Call", "StateChanged", None, None,
+            Gio.DBusSignalFlags.NONE, self.call_changed)
         Gio.bus_watch_name_on_connection(self.bus, NAME, Gio.BusNameWatcherFlags.NONE,
-            self.appeared, self.vanished)
+            lambda *_: self.service(True), lambda *_: self.service(False))
+        Gio.bus_watch_name_on_connection(self.bus, MM, Gio.BusNameWatcherFlags.NONE,
+            None, self.modem_gone)
 
-    # -- when to listen
-    def wanted(self):
+    def service(self, there):
+        self.accel.service(there)
+        self.prox.service(there)
+
+    # -- turning: when to listen
+    def turns(self):
         conf = values(CONFIG)
         return (conf.get("rotation") in ("on", "1") and conf.get("rotation_lock") not in ("on", "1")
             and values(STATUS).get("screen", "on") != "off")
@@ -79,93 +143,94 @@ class Orient:
 
     def settled(self):
         self.settling = 0
-        self.update()
+        self.accel.update()
         return GLib.SOURCE_REMOVE
 
-    def appeared(self, *_):
-        self.there, self.claimed, self.busy = True, False, False
-        self.update()
-
-    def vanished(self, *_):
-        self.there = self.claimed = self.busy = False
-
-    def update(self):
-        if not self.there or self.busy:
-            return
-        want = self.wanted()
-        if want == self.claimed:
-            return
-        self.busy = True
-        self.bus.call(NAME, PATH, PATH_IF, "ClaimAccelerometer" if want else "ReleaseAccelerometer",
-            None, None, Gio.DBusCallFlags.NONE, 10000, None, self.answered, want)
-
-    def answered(self, bus, result, want):
-        self.busy = False
-        try:
-            bus.call_finish(result)
-        except GLib.Error as e:
-            say("accelerometer:", e.message)
-            # refused while the session is not the active one yet, for example
-            if not self.retry:
-                self.retry = GLib.timeout_add_seconds(5, self.again)
-            return
-        self.claimed = want
-        say("accelerometer", "on" if want else "off")
-        if want:
-            self.ask()
+    # -- calls
+    def call_changed(self, _bus, _sender, path, _iface, _signal, params):
+        state = params.unpack()[1]
+        if state in IN_CALL:
+            self.calls.add(path)
         else:
-            self.edge = None
-        self.update()       # it may have changed meanwhile
+            self.calls.discard(path)
+        self.prox.update()
 
-    def again(self):
-        self.retry = 0
-        self.update()
-        return GLib.SOURCE_REMOVE
+    def modem_gone(self, *_):
+        self.calls.clear()
+        self.prox.update()
 
-    # -- what it says
-    def ask(self):
+    def ear_on(self):
+        self.near = False
+        self.ask("ProximityNear")
+        # said every second too: the shell only listens once it has seen the
+        # call itself, which can be after the phone is at the ear
+        if not self.telling:
+            self.telling = GLib.timeout_add(1000, self.tell_ear)
+
+    def ear_off(self):
+        self.near = False
+        self.write("proximity far\n")
+
+    def tell_ear(self):
+        if not self.prox.claimed or not self.calls:
+            self.telling = 0
+            return GLib.SOURCE_REMOVE
+        self.write("proximity near\n" if self.near else "proximity far\n")
+        return GLib.SOURCE_CONTINUE
+
+    # -- what the sensors say
+    def ask(self, what):
         self.bus.call(NAME, PATH, "org.freedesktop.DBus.Properties", "Get",
-            GLib.Variant("(ss)", (PATH_IF, "AccelerometerOrientation")), None,
-            Gio.DBusCallFlags.NONE, 5000, None, self.asked)
+            GLib.Variant("(ss)", (PATH_IF, what)), None,
+            Gio.DBusCallFlags.NONE, 5000, None, self.asked, what)
 
-    def asked(self, bus, result):
+    def asked(self, bus, result, what):
         try:
-            self.tell(bus.call_finish(result).unpack()[0])
+            self.take({what: bus.call_finish(result).unpack()[0]})
         except GLib.Error as e:
-            say("orientation:", e.message)
+            say(f"{what}:", e.message)
 
-    def turned(self, _bus, _sender, _path, _iface, _signal, params):
-        value = params.unpack()[1].get("AccelerometerOrientation")
-        if value is not None:
-            self.tell(value)
+    def said(self, _bus, _sender, _path, _iface, _signal, params):
+        self.take(params.unpack()[1])
 
-    def tell(self, value):
+    def take(self, now):
         # ("undefined" is lying flat: the screen stays as it is)
-        if not self.claimed or value not in EDGES:
-            return
-        self.edge = EDGES[value]
-        if not self.sending and self.send():
-            self.sending = GLib.timeout_add(1000, self.send)
+        if self.accel.claimed and now.get("AccelerometerOrientation") in EDGES:
+            self.edge = EDGES[now["AccelerometerOrientation"]]
+            if not self.sending and self.send():
+                self.sending = GLib.timeout_add(1000, self.send)
+        if self.prox.claimed and self.calls and "ProximityNear" in now:
+            self.near = bool(now["ProximityNear"])
+            self.write("proximity near\n" if self.near else "proximity far\n")
+
+    def forget(self):
+        self.edge = None
 
     def send(self):
         """True: not taken, the shell is not reading yet; try again"""
         if self.edge is not None:
-            try:
-                fd = os.open(CTL, os.O_WRONLY | os.O_NONBLOCK | os.O_CLOEXEC)
-                try:
-                    os.write(fd, b"orientation %d\n" % self.edge)
-                finally:
-                    os.close(fd)
-            except OSError as e:
-                if e.errno in (errno.ENXIO, errno.ENOENT, errno.EAGAIN, errno.EPIPE):
-                    return GLib.SOURCE_CONTINUE
-                say("control pipe:", e.strerror)
+            if not self.write("orientation %d\n" % self.edge):
+                return GLib.SOURCE_CONTINUE
             self.edge = None
         self.sending = 0
         return GLib.SOURCE_REMOVE
 
+    def write(self, line):
+        """False: the shell is not reading"""
+        try:
+            fd = os.open(CTL, os.O_WRONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+            try:
+                os.write(fd, line.encode())
+            finally:
+                os.close(fd)
+        except OSError as e:
+            if e.errno in (errno.ENXIO, errno.ENOENT, errno.EAGAIN, errno.EPIPE):
+                return False
+            say("control pipe:", e.strerror)
+        return True
+
 
 loop = GLib.MainLoop()
 # (stopped, its claim on the accelerometer ends with its connection)
-orient = Orient()
+helper = Helper()
 loop.run()

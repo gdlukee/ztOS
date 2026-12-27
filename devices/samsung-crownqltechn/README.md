@@ -23,7 +23,7 @@ daily driver yet.
 | Wi-Fi | Works | BCM4361. Wi-Fi Direct is turned off, see below |
 | Bluetooth | Partial | Pairing works with `bluetoothctl`; the page in Settings doesn't |
 | SIM, 4G | Works | |
-| Calls | Partial | They connect, but there's no sound yet |
+| Calls | Works | Sound both ways. The screen turns off at your ear |
 | Speakers | Works | The bottom one sounds a bit muffled. **No speaker protection, so start quiet** |
 | Headphones (3.5 mm) | Works | |
 | Microphones | Works | Top and bottom |
@@ -57,6 +57,9 @@ Not tried yet: SMS, GPS, microSD.
 - **Screen rotation** has [its own helper](overlay/usr/local/bin/zrn-iio-orient).
   It only uses the motion sensor while the screen is on and rotation isn't locked.
   The sensor sits a quarter turn round in this phone, so upright reads as "left-up".
+- **Call sound** is device 11 here, not 6 as on the S9
+  ([`q6voiced.conf`](overlay/usr/share/q6voiced/q6voiced.conf)). The rotation
+  helper also handles the proximity sensor, and only during calls.
 
 ## Keeping up with ztOS
 
