@@ -1,6 +1,6 @@
 #!/bin/bash
 # power-menu.sh ZTMETRO [OUT-DIR] [TEST.py]: the power key and its menu (or
-# another test: screenshots.py; wifi-address.py with APPS=ztsettings; keyboard-room.py with APPS=chat-app.py), on a phone, in a
+# another test: screenshots.py; wifi-address.py with APPS=ztsettings; keyboard-room.py with APPS=chat-app.py, files-app.py with APPS="ztfiles chat-app.py"), on a phone, in a
 # box of its own: no buses, nothing of /run, /sys read only, and a systemctl
 # that only writes down what it was asked. The phone's own screen is not touched.
 set -u
