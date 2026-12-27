@@ -57,6 +57,7 @@ void webview_pause(struct webview *wv, bool hidden);
 void webview_load(struct webview *wv, const char *url);
 void webview_reload(struct webview *wv, bool bypass_cache);
 void webview_stop(struct webview *wv);
+void webview_zoom(struct webview *wv, double level);	/* 1.0: as the page is */
 bool webview_can_go_back(struct webview *wv);
 bool webview_can_go_forward(struct webview *wv);
 void webview_back(struct webview *wv);

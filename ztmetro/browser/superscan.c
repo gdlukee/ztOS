@@ -39,6 +39,8 @@ enum action {
 	ACT_GO,			/* commit the typed URL */
 	ACT_MENU_PICK,		/* arg: which menu item */
 	ACT_MENU_CANCEL,
+	ACT_ZOOM_PICK,		/* arg: which page size */
+	ACT_ZOOM_CANCEL,
 	ACT_EDIT_PICK,		/* the address bar's hold menu; arg: which item */
 	ACT_SUGGEST,		/* a suggestion under the address bar; arg: which row */
 	ACT_HIST_SEARCH,	/* the history page's search box */
@@ -49,12 +51,16 @@ enum action {
 };
 
 static const char *const MENU_ITEMS[] = { "tabs", "new inprivate tab", "add/remove favourite",
-	"favourites", "downloads", "history", "home", "forward" };
-#define MENU_N 8
+	"favourites", "downloads", "history", "home", "forward", "page size" };
+#define MENU_N 9
 #define MENU_PRIVATE	1	/* "new inprivate tab" */
 #define MENU_FAV_TOGGLE	2	/* "add favourite" (or "remove favourite") */
 static const char *const EDIT_ITEMS[] = { "copy", "paste", "select all" };
 #define EDIT_N 3
+/* a site too small or too big for the phone: kept for that site */
+static const char *const ZOOM_ITEMS[] = { "50 %", "67 %", "80 %", "100 %", "120 %", "140 %", "170 %" };
+static const int ZOOMS[] = { 50, 67, 80, 100, 120, 140, 170 };
+#define ZOOM_N 7
 
 #define MAX_TABS	12
 #define BAR_H		56	/* the bottom address bar */
@@ -78,6 +84,7 @@ static struct {
 	char edit[1024];
 	int edit_len;
 	bool menu_open;		/* the "..." menu is showing */
+	bool zoom_menu;		/* the page sizes are showing */
 	bool edit_menu;		/* the address bar's copy/paste menu is showing */
 	bool select_all;	/* the address text is selected: typing replaces it */
 	bool web_typing;	/* a text field in the page has focus: keys go there */
@@ -721,9 +728,47 @@ static void on_title(void *user, const char *title) {
 	live_write();
 	zmc_redraw();
 }
+/* the site an address belongs to: "" for a page of no site */
+static void zoom_host(const char *url, char *host, size_t size) {
+	const char *a = strstr(url, "://");
+	host[0] = 0;
+	if (!a || (strncmp(url, "http:", 5) && strncmp(url, "https:", 6))) return;
+	a += 3;
+	if (!strncmp(a, "www.", 4)) a += 4;
+	size_t n = strcspn(a, "/?#");
+	if (n < size && !memchr(a, ' ', n)) { memcpy(host, a, n); host[n] = 0; }
+}
+
+/* "HOST PERCENT" lines. percent 0: only read it; 100: forget the site */
+static int zoom_for(const char *url, int percent, bool keep) {
+	char host[200], path[600], tmp[610], line[260], name[200];
+	int found = 100, p;
+	zoom_host(url, host, sizeof host);
+	if (!host[0]) return 100;
+	snprintf(path, sizeof path, "%s/zoom", B.data_dir);
+	snprintf(tmp, sizeof tmp, "%s.new", path);
+	FILE *in = fopen(path, "r"), *out = NULL;
+	if (percent && keep) {
+		g_mkdir_with_parents(B.data_dir, 0700);
+		out = fopen(tmp, "w");
+	}
+	while (in && fgets(line, sizeof line, in)) {
+		if (sscanf(line, "%199s %d", name, &p) != 2) continue;
+		if (!strcmp(name, host)) { if (p >= 25 && p <= 400) found = p; }
+		else if (out) fprintf(out, "%s %d\n", name, p);
+	}
+	if (in) fclose(in);
+	if (out) {
+		if (percent != 100) fprintf(out, "%s %d\n", host, percent);
+		if (fclose(out) == 0) rename(tmp, path); else unlink(tmp);
+	}
+	return percent ? percent : found;
+}
+
 static void on_uri(void *user, const char *uri) {
 	struct tab *t = user;
 	snprintf(t->url, sizeof(t->url), "%s", uri ? uri : "");
+	if (t->view && t->url[0]) webview_zoom(t->view, zoom_for(t->url, 0, false) / 100.0);
 	zmc_redraw();
 }
 static void on_progress(void *user, double f) {
@@ -1013,6 +1058,9 @@ static double draw_web(cairo_t *cr, int page) {
 	/* the "..." menu, from the bottom up */
 	if (B.menu_open) {
 		zmc_menu(cr, by - MENU_N * 52 - 8, MENU_ITEMS, MENU_N, ACT_MENU_PICK, ACT_MENU_CANCEL);
+	}
+	if (B.zoom_menu) {
+		zmc_menu(cr, by - ZOOM_N * 52 - 8, ZOOM_ITEMS, ZOOM_N, ACT_ZOOM_PICK, ACT_ZOOM_CANCEL);
 	}
 	if (B.edit_menu) {
 		zmc_menu(cr, by - EDIT_N * 52 - 8, EDIT_ITEMS, EDIT_N, ACT_EDIT_PICK, ACT_EDIT_CANCEL);
@@ -1317,6 +1365,7 @@ static void menu_pick(int which) {
 	case 5: history_page=0; go(P_HISTORY, 1); break;
 	case 6: webview_load(tab()->view, "https://duckduckgo.com"); break;
 	case 7: if (webview_can_go_forward(tab()->view)) webview_forward(tab()->view); break;
+	case 8: B.zoom_menu = true; break;
 	}
 }
 
@@ -1361,6 +1410,16 @@ static void activate(int action, int arg) {
 	case ACT_MENU_PICK:
 		B.menu_open = false;
 		menu_pick(arg);
+		zmc_redraw();
+		break;
+	case ACT_ZOOM_PICK:
+		B.zoom_menu = false;
+		if (arg >= 0 && arg < ZOOM_N && tab()->view)	/* (an inprivate tab's is not kept) */
+			webview_zoom(tab()->view, zoom_for(tab()->url, ZOOMS[arg], !tab()->private) / 100.0);
+		zmc_redraw();
+		break;
+	case ACT_ZOOM_CANCEL:
+		B.zoom_menu = false;
 		zmc_redraw();
 		break;
 	case ACT_MENU_CANCEL:
@@ -1418,8 +1477,8 @@ static void activate(int action, int arg) {
 }
 
 static bool back(void) {
-	if (B.edit_menu || B.menu_open) {
-		B.edit_menu = B.menu_open = false;
+	if (B.edit_menu || B.menu_open || B.zoom_menu) {
+		B.edit_menu = B.menu_open = B.zoom_menu = false;
 		zmc_redraw();
 		return true;
 	}
@@ -1494,7 +1553,7 @@ static void text(const char *typed) {
 
 /* draw the current page's pixels over the content area, every frame at rest */
 static void overlay(int page) {
-	if (page != P_WEB || B.editing || B.menu_open || B.edit_menu || B.n_tabs == 0 || !tab()->view) {
+	if (page != P_WEB || B.editing || B.menu_open || B.zoom_menu || B.edit_menu || B.n_tabs == 0 || !tab()->view) {
 		/* WebKit's frames go straight to the shell, on a subsurface over
 		 * this window: not drawing the page is not enough, it has to go
 		 * under (or it stays over the address being typed, the menu) */
@@ -1529,7 +1588,7 @@ static bool touch(int phase, int id, double x, double y, uint32_t time) {
 	int cx, cy, cw, ch;
 	content_box(&cx, &cy, &cw, &ch);
 	if (phase == 0) {
-		if (zmc.page != P_WEB || B.editing || B.menu_open || B.edit_menu || B.n_tabs == 0 || !tab()->view || B.menu_open || B.edit_menu ||
+		if (zmc.page != P_WEB || B.editing || B.menu_open || B.zoom_menu || B.edit_menu || B.n_tabs == 0 || !tab()->view || B.menu_open || B.zoom_menu || B.edit_menu ||
 				y >= cy + ch) {
 			return false;
 		}

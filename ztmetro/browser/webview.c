@@ -1713,6 +1713,12 @@ void webview_reload(struct webview *wv, bool bypass) {
 	if (bypass) webkit_web_view_reload_bypass_cache(wv->web); else webkit_web_view_reload(wv->web);
 }
 void webview_stop(struct webview *wv) { webkit_web_view_stop_loading(wv->web); }
+
+void webview_zoom(struct webview *wv, double level) {
+	if (fabs(webkit_web_view_get_zoom_level(wv->web) - level) > 0.001) {
+		webkit_web_view_set_zoom_level(wv->web, level);
+	}
+}
 bool webview_can_go_back(struct webview *wv) { return webkit_web_view_can_go_back(wv->web); }
 bool webview_can_go_forward(struct webview *wv) { return webkit_web_view_can_go_forward(wv->web); }
 void webview_back(struct webview *wv) { webkit_web_view_go_back(wv->web); }
