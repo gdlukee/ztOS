@@ -219,6 +219,10 @@ case $1 in
         ;;
     ready)
         [[ $# == 1 ]] || exit 2
+        # What the shell reads as "Android is up". Made here, as root: the boot
+        # script runs as the user, who cannot write in /run.
+        marker=/run/ztos-waydroid-boot-ready
+        trap 'rm -f "$marker"' EXIT
         deadline=$((SECONDS + 90))
         while (( SECONDS < deadline )); do
             thaw
@@ -228,6 +232,8 @@ case $1 in
                timeout 3 lxc-attach "${lxc_args[@]}" -- /system/bin/service check waydroidplatform 2>/dev/null | grep -q ': found$'; then
                 settings
                 /usr/local/libexec/ztos-waydroid-audio
+                install -m644 /dev/null "$marker"
+                trap - EXIT
                 exit 0
             fi
             sleep 1

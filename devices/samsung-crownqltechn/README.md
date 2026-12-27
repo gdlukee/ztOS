@@ -34,7 +34,8 @@ daily driver yet.
 | Charging | Partial | Between 0.5 and 1.2 A so far, no fast charging |
 | Notification light | Works | Red while charging, green when full, blinks red when low |
 | Sleep | Not working | The screen turns off but the phone never really sleeps, so the battery drains |
-| USB | Not working | The computer doesn't see the phone at all |
+| USB | Mostly works | The computer sees the phone (USB 2.0). It started working by itself, nobody knows why yet. The phone doesn't hand out an address, so no network over the cable for now |
+| Android apps | Works | Through Waydroid. Android calls itself a Galaxy S21, that's ztOS's own setting |
 | S Pen | Not started | |
 | Cameras | Not started | No mainline drivers for them |
 
