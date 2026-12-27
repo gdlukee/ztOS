@@ -524,6 +524,7 @@ enum touch_role {
 	ROLE_RETRO,	/* on a ztRetrofit style's home (the DotMatrix launcher) */
 	ROLE_COVER,	/* on landscape Start's cover-flow (or its icon rail) */
 	ROLE_DIVIDER,	/* the split's divider, dragged */
+	ROLE_POWER,	/* on a button of the power menu */
 	ROLE_DESK_DIV,	/* Desktop Mode: a divider between columns, dragged or clicked */
 };
 
@@ -978,6 +979,13 @@ struct zt_server {
 	char dialog_act2[64];
 	double dialog_btn_y, dialog_btn_h;
 	bool dialog_stacked;
+	bool dialog_power;		/* the power menu: its own buttons, one under the other */
+	int dialog_pressed;		/* the one under the finger, from 1; 0: none */
+	/* the power key: a press is told from a hold (which opens the power menu) */
+	bool power_down, power_long, power_woke;
+	struct wl_event_source *power_timer;
+	bool going_dark;		/* black frames, until the display itself is off */
+	struct wl_event_source *dark_timer;
 	struct zt_layer dialog_layer;
 	/* colour temperature: every pixel multiplied by this */
 	int tone_k;			/* Kelvin; 6500 is no change */
@@ -2744,7 +2752,7 @@ static void tone_rgb(int k, float rgb[3]);
  * and a full-screen multiply drawn last, without the two extra screens of
  * pixels: on the J5's Adreno 306 each costs about 3 ms of a 16.7 ms frame. */
 static void frame_tint(struct zt_server *server) {
-	float k = 1.0f - backlight_darkening(server->shade_brightness);
+	float k = server->going_dark ? 0.0f : 1.0f - backlight_darkening(server->shade_brightness);
 	float rgb[3] = { 1.0f, 1.0f, 1.0f };
 	if (server->tone_k > 0 && server->tone_k < 6450) {
 		tone_rgb(server->tone_k, rgb);
@@ -15078,6 +15086,28 @@ static void note_add(struct zt_server *server, const char *app, const char *titl
 /* ztOS Python SDK Dialog style: panel background #1f1f1f, margins (24, 40, 24, 20),
  * title FONT_SEMIBOLD 20pt, body FONT_REGULAR 15pt, buttons with 2px solid white border,
  * transparent background, height 40px in a row with 12px spacing. */
+#define POWER_HOLD_MS	700
+#define POWER_BTN_GAP	12.0
+
+/* The power menu's buttons, in order; recovery only where the kernel can ask
+ * the bootloader for it. */
+static int power_choices(const char *label[4], const char *act[4]) {
+	static int modes = -1;
+	int n = 0;
+	if (modes < 0) {
+		glob_t g;
+		modes = glob("/sys/class/reboot-mode/*", 0, NULL, &g) == 0 && g.gl_pathc > 0;
+		globfree(&g);
+	}
+	label[n] = "power off", act[n++] = "power_off";
+	label[n] = "restart", act[n++] = "power_restart";
+	if (modes || g_nested) {
+		label[n] = "restart into recovery", act[n++] = "power_recovery";
+	}
+	label[n] = "cancel", act[n++] = "dismiss";
+	return n;
+}
+
 static void draw_dialog(struct zt_server *server) {
 	if (server->width <= 0) return;
 
@@ -15109,6 +15139,12 @@ static void draw_dialog(struct zt_server *server) {
 	server->dialog_stacked = stack_buttons;
 
 	double total_h = stack_buttons ? (btn_y + 2 * btn_h + 12.0 + 20.0) : (btn_y + btn_h + 20.0);
+	const char *choice[4], *act[4];
+	int choices = 0;
+	if (server->dialog_power) {
+		choices = power_choices(choice, act);
+		total_h = btn_y + choices * btn_h + (choices - 1) * POWER_BTN_GAP + 20.0;
+	}
 
 	server->dialog_h = total_h;
 	server->dialog_btn_y = btn_y;
@@ -15140,7 +15176,23 @@ static void draw_dialog(struct zt_server *server) {
 
 	/* Buttons: QPushButton style: 2px solid white border, transparent background, white text (black in light) */
 	cairo_set_line_width(cr, 2.0);
-	if (server->dialog_btn2[0]) {
+	if (server->dialog_power) {
+		for (int i = 0; i < choices; i++) {
+			double y = btn_y + i * (btn_h + POWER_BTN_GAP);
+			bool pressed = server->dialog_pressed == i + 1;
+			cairo_rectangle(cr, pad, y, content_w, btn_h);
+			if (pressed) {
+				set_rgb(cr, server->accent);
+				cairo_fill_preserve(cr);
+				set_rgb(cr, server->accent);
+			} else {
+				cairo_set_source_rgb(cr, ink, ink, ink);
+			}
+			cairo_stroke(cr);
+			set_rgb(cr, pressed || !light ? 0xffffff : 0x000000);
+			draw_text(cr, choice[i], FONT_REGULAR, 15.0, pad, y, content_w, btn_h, true);
+		}
+	} else if (server->dialog_btn2[0]) {
 		if (stack_buttons) {
 			/* Button 1 */
 			cairo_rectangle(cr, pad, btn_y, content_w, btn_h);
@@ -15218,7 +15270,17 @@ static void dialog_handle_action(struct zt_server *server, const char *act) {
         auth_finish(server); return;
     }
 	wlr_log(WLR_INFO, "dialog: executing action '%s'", act);
-	if (strcmp(act, "reboot_recovery") == 0) {
+	if (strcmp(act, "power_off") == 0) {
+		run_detached("systemctl", "poweroff", NULL, NULL);
+	} else if (strcmp(act, "power_restart") == 0) {
+		run_detached("systemctl", "reboot", NULL, NULL);
+	} else if (strcmp(act, "power_recovery") == 0) {
+		/* (not systemctl's --reboot-argument: that writes root's file itself,
+		 * is refused, and then does not restart at all. logind may.) */
+		run_detached("/bin/sh", "-c", "busctl --system call org.freedesktop.login1 /org/freedesktop/login1 "
+			"org.freedesktop.login1.Manager SetRebootParameter s recovery && systemctl reboot || "
+			"logger -t ztmetro 'could not restart into recovery'", NULL);
+	} else if (strcmp(act, "reboot_recovery") == 0) {
 		pipe_tell("/run/ztoscoru.ctl", "reboot_recovery\n");
 		run_detached("reboot", "recovery", NULL, NULL);
 		run_detached("systemctl", "reboot", NULL, NULL);
@@ -15245,6 +15307,9 @@ static void dialog_show(struct zt_server *server, const char *title, const char 
 	snprintf(server->dialog_btn2, sizeof(server->dialog_btn2), "%s", btn2 ? btn2 : "");
 	snprintf(server->dialog_act2, sizeof(server->dialog_act2), "%s", act2 ? act2 : "");
 
+	server->dialog_power = false;
+	server->dialog_pressed = 0;
+
 	if (server->width == 0) return;
 
 	draw_dialog(server);
@@ -15253,6 +15318,42 @@ static void dialog_show(struct zt_server *server, const char *title, const char 
 	animate(server, &server->dialog_y, 0.0f, 260, 0, false);
 	hap(server, HAP_TAP, HG_SYSTEM);
 	damage(server);
+}
+
+static void power_key(struct zt_server *server, bool pressed);
+
+/* The power menu's button at a point of the view, from 0; -1: none */
+static int power_button_at(struct zt_server *server, double x, double y) {
+	const char *label[4], *act[4];
+	double pad = 24.0, step = server->dialog_btn_h + POWER_BTN_GAP;
+	double dx = x - area_x(server), dy = y - server->dialog_y - server->dialog_btn_y;
+	int i = (int)floor(dy / step);
+	if (!server->dialog_open || !server->dialog_power || dx < pad || dx > area_w(server) - pad ||
+			i < 0 || i >= power_choices(label, act) || dy - i * step > server->dialog_btn_h) {
+		return -1;
+	}
+	return i;
+}
+
+static void power_press(struct zt_server *server, int pressed) {
+	if (server->dialog_pressed != pressed) {
+		server->dialog_pressed = pressed;
+		draw_dialog(server);
+		damage(server);
+	}
+}
+
+/* Held power: power off, restart, recovery or cancel. (The password prompt
+ * keeps its place: dialog_show gives way to it, and so does this.) */
+static void power_menu_show(struct zt_server *server) {
+	if (server->auth_active || server->splash || server->sensorhub_fail_screen || server->width == 0) {
+		return;
+	}
+	dialog_show(server, "power", "What should the phone do?", "cancel", "dismiss", NULL, NULL);
+	server->dialog_power = true;
+	draw_dialog(server);
+	server->dialog_y = (float)-server->dialog_h;	/* (taller now) */
+	animate(server, &server->dialog_y, 0.0f, 260, 0, false);
 }
 
 #include "auth/prompt.c"
@@ -16682,7 +16783,18 @@ static void touch_begin(struct zt_server *server, int32_t id, double px, double 
 			double pad = 24.0, btn_gap = 12.0;
 			double content_w = area_w(server) - 2 * pad;
 			double dx = x - area_x(server);	/* the dialog spans the apps' area */
-			if (server->dialog_btn2[0]) {
+			if (server->dialog_power) {
+				/* it fills with the accent under the finger, and acts as the
+				 * finger lifts from it: sliding off changes nothing */
+				int i = power_button_at(server, x, y);
+				if (i >= 0) {
+					hap(server, HAP_TAP, HG_SYSTEM);
+					power_press(server, i + 1);
+					p->role = ROLE_POWER;
+					p->index = i;
+					return;
+				}
+			} else if (server->dialog_btn2[0]) {
 				if (server->dialog_stacked) {
 					if (dx >= pad && dx <= pad + content_w) {
 						if (dy >= server->dialog_btn_y && dy <= server->dialog_btn_y + server->dialog_btn_h) {
@@ -17183,6 +17295,11 @@ static void touch_update(struct zt_server *server, int32_t id, double px, double
 		server->drag_until = now_ms() + 100;
 	}
 	switch (p->role) {
+	case ROLE_POWER:
+		if (server->dialog_power) {
+			power_press(server, power_button_at(server, x, y) == p->index ? p->index + 1 : 0);
+		}
+		break;
 	case ROLE_DESK_DIV:
 		desk_touch_update(server, p, x, y, time);
 		break;
@@ -17531,6 +17648,16 @@ static void touch_end(struct zt_server *server, int32_t id, uint32_t time, bool 
 		return;
 	}
 	switch (p->role) {
+	case ROLE_POWER:
+		if (!cancelled && power_button_at(server, p->x, p->y) == p->index) {
+			const char *label[4], *act[4];
+			power_choices(label, act);
+			dialog_handle_action(server, act[p->index]);
+			dialog_close(server);	/* (the colour stays on it as it goes) */
+		} else if (server->dialog_power) {
+			power_press(server, 0);
+		}
+		break;
 	case ROLE_DESK_DIV:
 		desk_touch_end(server, p, time);
 		break;
@@ -19285,6 +19412,8 @@ static void ctl_command(struct zt_server *server, char *line) {
 			"Sensor hub failed to initialize, please boot into twrp, go to reboot, and select system to hot-boot the sensor hub.",
 			"reboot to recovery", "reboot_recovery",
 			"stop sensor hub in this boot", "stop_sensorhub");
+	} else if (!strcmp(line, "powerkey down") || !strcmp(line, "powerkey up")) {
+		power_key(server, line[9] == 'd');	/* (a test of the key, without a finger) */
 	} else if (strncmp(line, "dialog_close", 12) == 0) {
 		dialog_close(server);
 	} else if (strncmp(line, "dialog ", 7) == 0) {
@@ -19565,6 +19694,82 @@ static bool ringing_key(struct zt_server *server, uint32_t keycode) {
 	return true;
 }
 
+/* blank at the ear: the display is dark but the screen is not off */
+static void power_unblank(struct zt_server *server) {
+	server->prox_blank = false;
+	server->prox_guard_until = 0;
+}
+
+static int power_held_fired(void *data) {
+	struct zt_server *server = data;
+	if (server->power_down && !server->power_long) {
+		server->power_long = true;
+		power_unblank(server);
+		if (!server->screen_on) {	/* (gone off meanwhile, on its own) */
+			screen_set(server, true);
+		}
+		activity(server);
+		wlr_log(WLR_INFO, "power key: held");
+		power_menu_show(server);
+	}
+	return 0;
+}
+
+/* Android is put to sleep before the display may go off, and the display takes
+ * its time as well: half a second in which nothing seemed to happen. So the
+ * picture goes black first, and the rest follows in the dark, as it was. */
+#define DARK_MS	50	/* (three frames, for one to be on the glass) */
+
+static int dark_fired(void *data) {
+	struct zt_server *server = data;
+	if (server->going_dark) {
+		wl_event_source_timer_update(server->dark_timer, 0);
+		screen_set(server, false);
+		server->going_dark = false;
+		damage(server);		/* (if the display would not go off) */
+	}
+	return 0;
+}
+
+/* Off: the press wakes the screen. On: letting go turns it off, unless the
+ * key was held long enough to open the power menu. (Held for 5 seconds,
+ * logind powers off whatever the shell does: the way out if this hangs.) */
+static void power_key(struct zt_server *server, bool pressed) {
+	if (pressed) {
+		dark_fired(server);	/* (quicker than the last press's own off) */
+		server->power_down = true;
+		server->power_long = false;
+		server->power_woke = !server->screen_on;
+		wl_event_source_timer_update(server->power_timer, POWER_HOLD_MS);
+		if (server->power_woke) {
+			power_unblank(server);
+			screen_set(server, true);
+			activity(server);
+		}
+		return;
+	}
+	if (!server->power_down) {
+		return;		/* (its press was not ours: a ringing call's) */
+	}
+	server->power_down = false;
+	wl_event_source_timer_update(server->power_timer, 0);
+	if (server->power_long || server->power_woke) {
+		return;
+	}
+	bool blank = server->prox_blank;
+	power_unblank(server);
+	if (server->dialog_power) {
+		dialog_close(server);
+	}
+	if (blank || !server->screen_on) {
+		screen_set(server, false);	/* nothing is lit: no picture to hide */
+		return;
+	}
+	server->going_dark = true;
+	damage(server);
+	wl_event_source_timer_update(server->dark_timer, DARK_MS);
+}
+
 static void keyboard_handle_key(struct wl_listener *listener, void *data) {
 	struct zt_keyboard *keyboard = wl_container_of(listener, keyboard, key);
 	struct zt_server *server = keyboard->server;
@@ -19585,16 +19790,7 @@ static void keyboard_handle_key(struct wl_listener *listener, void *data) {
 	}
 	if (event->keycode == KEY_POWER) {
 		/* the power key sleeps and wakes the screen, and goes no further */
-		if (event->state == WL_KEYBOARD_KEY_STATE_PRESSED) {
-			/* blank at the ear: the screen goes off properly (the display
-			 * is already dark; screen_set does the rest) */
-			server->prox_blank = false;
-			server->prox_guard_until = 0;
-			screen_set(server, !server->screen_on);
-			if (server->screen_on) {
-				activity(server);
-			}
-		}
+		power_key(server, event->state == WL_KEYBOARD_KEY_STATE_PRESSED);
 		return;
 	}
 	if (event->keycode == KEY_VOLUMEDOWN &&
@@ -24946,6 +25142,8 @@ int main(int argc, char *argv[]) {
 
 	server.long_press_timer = wl_event_loop_add_timer(server.loop, long_press_fired, &server);
 	server.hwkey_timer = wl_event_loop_add_timer(server.loop, hwkey_held_fired, &server);
+	server.power_timer = wl_event_loop_add_timer(server.loop, power_held_fired, &server);
+	server.dark_timer = wl_event_loop_add_timer(server.loop, dark_fired, &server);
 	server.press_timer = wl_event_loop_add_timer(server.loop, press_fired, &server);
 	server.key_repeat_timer = wl_event_loop_add_timer(server.loop, key_repeat_fired, &server);
 	server.repeat_index = -1;
