@@ -60,9 +60,12 @@ stage() {
 	cp -a "$src/ial/lib/ztos-ial.pc" "$out/usr/lib/pkgconfig/"
 	cp -a "$src/sdk" "$out/usr/local/lib/ztos-sdk"
 	local f w=$src/android/waydroid
-	for f in install.sh strip-image.sh patch-vendor.sh patch-composer.py patch-init-wake-alarm.py prune-missing-services.py \
-			waydroid.cfg network.py recover.sh audio-recover.py launch.sh power.sh ztos-waydroid-boot README.md \
-			ztos-waydroid-{network,session,boot,audio-reconnect}.service; do
+	# the list is the installer's of that very commit: an image got no file its
+	# installer did not name, even when the file was already in the repository
+	local list; list=$(git show "$rev:installer/ztos_installer/build.py" |
+		sed -n '/^for f in install\.sh strip-image\.sh/,/; do$/p' | sed 's/^for f in//; s/; do$//' | tr -d '\\\n')
+	[ -n "$list" ] || { echo "$rev: the installer's list of Android files is gone" >&2; exit 1; }
+	for f in $list; do
 		[ ! -e "$w/$f" ] || cp -a "$w/$f" "$out/usr/share/ztos-waydroid/"
 	done
 	install -Dm755 "$w/ztos-waydroid-images" "$out/usr/lib/ztos/ztos-waydroid-images"

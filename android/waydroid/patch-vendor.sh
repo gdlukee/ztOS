@@ -11,8 +11,9 @@ python3 - <<'PYCONFIG'
 import configparser
 config = configparser.ConfigParser()
 config.read('/var/lib/waydroid/waydroid.cfg')
-if config.get('properties', 'persist.waydroid.width', fallback='') != '360' or config.get('properties', 'persist.waydroid.height', fallback='') != '672':
-    raise SystemExit('Composer hotplug fix requires fixed 360x672 logical geometry.')
+size = [config.get('properties', 'persist.waydroid.' + side, fallback='') for side in ('width', 'height')]
+if not all(value.isdigit() and int(value) > 0 for value in size):
+    raise SystemExit('Composer hotplug fix requires a fixed logical geometry (360x672 on the S9).')
 PYCONFIG
 cp -an --reflink=auto --sparse=always "$images/vendor.img" "$images/vendor.img.stock"
 work=$(mktemp -d "$images/.vendor.XXXXXX")
