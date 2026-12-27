@@ -102,6 +102,213 @@ static void shell_tell(const char *fmt, ...)
 	close(fd);
 }
 
+/* ---- apps in the background: org.kde.StatusNotifierWatcher ------------------
+ *
+ * What a desktop's tray is to them: with somebody listening here, an app like
+ * Telegram runs on when its window is closed. The shell lists them in the
+ * action centre ("tray NID|PID|WHO|NAME", "notifyclose NID"); a tap comes back as
+ * --invoke NID. */
+
+#define TRAY_FIRST 0x80000000u
+#define MAX_TRAY 8
+static struct tray {
+	uint32_t nid;		/* 0: free */
+	pid_t pid;		/* 0 for a Flatpak app: `flatpak` ends that */
+	bool flatpak;
+	char owner[64], service[128], path[128], who[96], name[40];
+} trays[MAX_TRAY];
+static uint32_t tray_next = TRAY_FIRST;
+
+static struct tray *tray_by_nid(uint32_t nid)
+{
+	for (int i = 0; i < MAX_TRAY; i++)
+		if (nid && trays[i].nid == nid)
+			return &trays[i];
+	return NULL;
+}
+
+static void tray_tell(const struct tray *t)
+{
+	if (t->name[0])
+		shell_tell("tray %u|%d|%s|%s", t->nid, (int)t->pid, t->who, t->name);
+}
+
+static void tray_open(uint32_t nid)
+{
+	struct tray *t = tray_by_nid(nid);
+	if (t)
+		sd_bus_call_method_async(bus, NULL, t->service, t->path, "org.kde.StatusNotifierItem",
+			"Activate", NULL, NULL, "ii", 0, 0);
+}
+
+/* The Flatpak app a process belongs to ("app-flatpak-ID-NUMBER.scope"); its
+ * bus connection is a proxy's, whose parent is in the app's scope. */
+static bool flatpak_of(pid_t pid, char *out, size_t size)
+{
+	for (int up = 0; up < 2 && pid > 1; up++) {
+		char path[64], line[600] = "";
+		snprintf(path, sizeof(path), "/proc/%d/cgroup", (int)pid);
+		FILE *f = fopen(path, "r");
+		while (f && fgets(line, sizeof(line), f)) {
+			char *at = strstr(line, "app-flatpak-"), *end = at ? strrchr(at, '-') : NULL;
+			if (at && end > at + 12) {
+				snprintf(out, size, "%.*s", (int)(end - at - 12), at + 12);
+				for (char *e; (e = strstr(out, "\\x2d")); memmove(e + 1, e + 4, strlen(e + 4) + 1))
+					*e = '-';	/* (as systemd writes one in a name) */
+				fclose(f);
+				return true;
+			}
+		}
+		if (f)
+			fclose(f);
+		snprintf(path, sizeof(path), "/proc/%d/stat", (int)pid);
+		f = fopen(path, "r");
+		int parent = 0;
+		if (f && fgets(line, sizeof(line), f)) {
+			char *close = strrchr(line, ')');
+			if (close)
+				sscanf(close + 1, " %*c %d", &parent);
+		}
+		if (f)
+			fclose(f);
+		pid = parent;
+	}
+	return false;
+}
+
+static int tray_properties(sd_bus_message *m, void *userdata, sd_bus_error *error)
+{
+	struct tray *t = tray_by_nid((uint32_t)(uintptr_t)userdata);
+	if (!t)
+		return 0;
+	const char *id = "", *title = "";
+	if (!sd_bus_message_is_method_error(m, NULL) && sd_bus_message_enter_container(m, 'a', "{sv}") > 0) {
+		while (sd_bus_message_enter_container(m, 'e', "sv") > 0) {
+			const char *key = NULL, *type = NULL;
+			sd_bus_message_read(m, "s", &key);
+			sd_bus_message_peek_type(m, NULL, &type);
+			if (key && type && !strcmp(type, "s") && !strcmp(key, "Id"))
+				sd_bus_message_read(m, "v", "s", &id);
+			else if (key && type && !strcmp(type, "s") && !strcmp(key, "Title"))
+				sd_bus_message_read(m, "v", "s", &title);
+			else
+				sd_bus_message_skip(m, "v");
+			sd_bus_message_exit_container(m);
+		}
+		sd_bus_message_exit_container(m);
+	}
+	clean(t->name, sizeof(t->name), title[0] ? title : id[0] ? id : t->who[0] ? t->who : "An app");
+	if (!t->who[0])
+		clean(t->who, sizeof(t->who), id);
+	fprintf(stderr, "ztnotifyd: in the background: %s\n", t->name);
+	tray_tell(t);
+	return 0;
+}
+
+static void tray_remove(struct tray *t)
+{
+	char item[260];
+	snprintf(item, sizeof(item), "%s%s", t->service, t->path);
+	shell_tell("notifyclose %u", t->nid);
+	memset(t, 0, sizeof(*t));
+	sd_bus_emit_signal(bus, "/StatusNotifierWatcher", "org.kde.StatusNotifierWatcher",
+		"StatusNotifierItemUnregistered", "s", item);
+}
+
+static int tray_owner_changed(sd_bus_message *m, void *userdata, sd_bus_error *error)
+{
+	const char *name, *before, *after;
+	if (sd_bus_message_read(m, "sss", &name, &before, &after) < 0 || after[0])
+		return 0;
+	for (int i = 0; i < MAX_TRAY; i++)
+		if (trays[i].nid && (!strcmp(trays[i].owner, name) || !strcmp(trays[i].service, name)))
+			tray_remove(&trays[i]);
+	return 0;
+}
+
+static int method_register_item(sd_bus_message *m, void *userdata, sd_bus_error *error)
+{
+	const char *service = "", *sender = sd_bus_message_get_sender(m);
+	int r = sd_bus_message_read(m, "s", &service);
+	if (r < 0)
+		return r;
+	/* its bus name, or the object's path on the connection that asks */
+	const char *path = service[0] == '/' ? service : "/StatusNotifierItem";
+	const char *where = service[0] == '/' || !service[0] ? sender : service;
+	if (!sender || strlen(where) >= sizeof(trays[0].service) || strlen(path) >= sizeof(trays[0].path))
+		return sd_bus_reply_method_errorf(m, SD_BUS_ERROR_INVALID_ARGS, "not an item");
+	struct tray *t = NULL;
+	for (int i = 0; i < MAX_TRAY; i++) {
+		if (trays[i].nid && !strcmp(trays[i].service, where) && !strcmp(trays[i].path, path))
+			return sd_bus_reply_method_return(m, "");
+		if (!trays[i].nid && !t)
+			t = &trays[i];
+	}
+	if (!t)
+		return sd_bus_reply_method_errorf(m, SD_BUS_ERROR_LIMITS_EXCEEDED, "too many items");
+	memset(t, 0, sizeof(*t));
+	t->nid = tray_next++;
+	snprintf(t->owner, sizeof(t->owner), "%s", sender);
+	snprintf(t->service, sizeof(t->service), "%s", where);
+	snprintf(t->path, sizeof(t->path), "%s", path);
+	sd_bus_creds *creds = NULL;
+	pid_t pid = 0;
+	if (sd_bus_query_sender_creds(m, SD_BUS_CREDS_PID, &creds) >= 0 && sd_bus_creds_get_pid(creds, &pid) >= 0)
+		t->flatpak = flatpak_of(pid, t->who, sizeof(t->who));
+	t->pid = t->flatpak ? 0 : pid;
+	sd_bus_creds_unref(creds);
+	char item[260];
+	snprintf(item, sizeof(item), "%s%s", t->service, t->path);
+	sd_bus_reply_method_return(m, "");
+	sd_bus_emit_signal(bus, "/StatusNotifierWatcher", "org.kde.StatusNotifierWatcher",
+		"StatusNotifierItemRegistered", "s", item);
+	return sd_bus_call_method_async(bus, NULL, t->service, t->path, "org.freedesktop.DBus.Properties",
+		"GetAll", tray_properties, (void *)(uintptr_t)t->nid, "s", "org.kde.StatusNotifierItem") < 0 ? 0 : 1;
+}
+
+static int method_register_host(sd_bus_message *m, void *userdata, sd_bus_error *error)
+{
+	return sd_bus_reply_method_return(m, "");
+}
+
+static int get_items(sd_bus *b, const char *path, const char *interface, const char *property,
+	sd_bus_message *reply, void *userdata, sd_bus_error *error)
+{
+	int r = sd_bus_message_open_container(reply, 'a', "s");
+	for (int i = 0; r >= 0 && i < MAX_TRAY; i++) {
+		char item[260];
+		snprintf(item, sizeof(item), "%s%s", trays[i].service, trays[i].path);
+		if (trays[i].nid)
+			r = sd_bus_message_append(reply, "s", item);
+	}
+	return r < 0 ? r : sd_bus_message_close_container(reply);
+}
+
+static int get_host(sd_bus *b, const char *path, const char *interface, const char *property,
+	sd_bus_message *reply, void *userdata, sd_bus_error *error)
+{
+	return sd_bus_message_append(reply, "b", 1);
+}
+
+static int get_version(sd_bus *b, const char *path, const char *interface, const char *property,
+	sd_bus_message *reply, void *userdata, sd_bus_error *error)
+{
+	return sd_bus_message_append(reply, "i", 0);
+}
+
+static const sd_bus_vtable watcher_vtable[] = {
+	SD_BUS_VTABLE_START(0),
+	SD_BUS_METHOD("RegisterStatusNotifierItem", "s", "", method_register_item, SD_BUS_VTABLE_UNPRIVILEGED),
+	SD_BUS_METHOD("RegisterStatusNotifierHost", "s", "", method_register_host, SD_BUS_VTABLE_UNPRIVILEGED),
+	SD_BUS_PROPERTY("RegisteredStatusNotifierItems", "as", get_items, 0, 0),
+	SD_BUS_PROPERTY("IsStatusNotifierHostRegistered", "b", get_host, 0, 0),
+	SD_BUS_PROPERTY("ProtocolVersion", "i", get_version, 0, 0),
+	SD_BUS_SIGNAL("StatusNotifierItemRegistered", "s", 0),
+	SD_BUS_SIGNAL("StatusNotifierItemUnregistered", "s", 0),
+	SD_BUS_SIGNAL("StatusNotifierHostRegistered", "", 0),
+	SD_BUS_VTABLE_END
+};
+
 /* ---- 1. org.freedesktop.Notifications ------------------------------------- */
 
 static int method_notify(sd_bus_message *m, void *userdata, sd_bus_error *error)
@@ -115,8 +322,8 @@ static int method_notify(sd_bus_message *m, void *userdata, sd_bus_error *error)
 	 * and leaves the icon empty), and what says not to alert: an app that asked
 	 * for no sound, a progress bar, or a quick update of the same notification
 	 * (a download's percent; Android only alerts once for those) */
-	bool quiet = false;
-	const char *entry = NULL;
+	bool quiet = false, mute = false;
+	const char *entry = NULL, *sound = NULL;
 	/* An app offering "default" wants to hear of a tap */
 	bool has_default = false;
 	char **actions = NULL;
@@ -136,12 +343,14 @@ static int method_notify(sd_bus_message *m, void *userdata, sd_bus_error *error)
 			sd_bus_message_peek_type(m, NULL, &type);
 			if (key && type && !strcmp(key, "suppress-sound") && !strcmp(type, "b")) {
 				sd_bus_message_read(m, "v", "b", &on);
-				quiet = quiet || on;
+				mute = on;
 			} else if (key && type && !strcmp(key, "category") && !strcmp(type, "s")) {
 				sd_bus_message_read(m, "v", "s", &value);
 				quiet = quiet || (value && !strcmp(value, "progress"));
 			} else if (key && type && !strcmp(key, "desktop-entry") && !strcmp(type, "s")) {
 				sd_bus_message_read(m, "v", "s", &entry);
+			} else if (key && type && !strcmp(key, "sound-file") && !strcmp(type, "s")) {
+				sd_bus_message_read(m, "v", "s", &sound);
 			} else {
 				sd_bus_message_skip(m, "v");
 			}
@@ -165,6 +374,18 @@ static int method_notify(sd_bus_message *m, void *userdata, sd_bus_error *error)
 	clean(b, sizeof(b), body);
 	if (a[0] >= 'a' && a[0] <= 'z')
 		a[0] -= 32;	/* "firefox" reads better as "Firefox" */
+	/* No sound wanted: from Android that is an update of what is there already;
+	 * from others it is still news, shown without one. */
+	if (mute && !strncmp(who, "waydroid.", 9))
+		quiet = true;
+	if (!quiet) {
+		if (sound && !strncmp(sound, "file://", 7))
+			sound += 7;
+		if (mute)
+			shell_tell("notesound -");
+		else if (sound && sound[0] == '/' && strlen(sound) < 390 && !strpbrk(sound, "\r\n"))
+			shell_tell("notesound %s", sound);
+	}
 	/* (the app's name only: a title can be a person's) */
 	fprintf(stderr, "ztnotifyd: a notification from %s\n", a);
 	uint32_t id = replaces ? replaces : next_id++;
@@ -192,6 +413,26 @@ static int method_close(sd_bus_message *m, void *userdata, sd_bus_error *error)
 	return sd_bus_reply_method_return(m, "");
 }
 
+/* The cross beside an app in the background (ztnotifyd --quit) */
+static int method_quit(sd_bus_message *m, void *userdata, sd_bus_error *error)
+{
+	uint32_t id = 0;
+	int r = sd_bus_message_read(m, "u", &id);
+	if (r < 0)
+		return r;
+	struct tray *t = tray_by_nid(id);
+	if (t && t->flatpak) {
+		pid_t pid = fork();
+		if (pid == 0) {
+			execlp("flatpak", "flatpak", "kill", t->who, (char *)NULL);
+			_exit(127);
+		}
+	} else if (t && t->pid > 1) {
+		kill(t->pid, SIGTERM);
+	}
+	return sd_bus_reply_method_return(m, "");
+}
+
 /* The shell's tap on a notification that offered "default" (ztnotifyd --invoke) */
 static int method_invoke(sd_bus_message *m, void *userdata, sd_bus_error *error)
 {
@@ -199,6 +440,10 @@ static int method_invoke(sd_bus_message *m, void *userdata, sd_bus_error *error)
 	int r = sd_bus_message_read(m, "u", &id);
 	if (r < 0)
 		return r;
+	if (id >= TRAY_FIRST) {
+		tray_open(id);
+		return sd_bus_reply_method_return(m, "");
+	}
 	sd_bus_emit_signal(bus, "/org/freedesktop/Notifications", "org.freedesktop.Notifications",
 		"ActionInvoked", "us", id, "default");
 	emit_closed(id, 2);	/* dismissed by the user */
@@ -207,12 +452,42 @@ static int method_invoke(sd_bus_message *m, void *userdata, sd_bus_error *error)
 
 static int method_capabilities(sd_bus_message *m, void *userdata, sd_bus_error *error)
 {
-	return sd_bus_reply_method_return(m, "as", 2, "body", "actions");
+	return sd_bus_reply_method_return(m, "as", 4, "body", "actions", "sound", "inhibitions");
 }
 
 static int method_information(sd_bus_message *m, void *userdata, sd_bus_error *error)
 {
 	return sd_bus_reply_method_return(m, "ssss", "ztnotifyd", "ztOS", "1", "1.2");
+}
+
+/* The phone is on vibrate or do not disturb ($XDG_RUNTIME_DIR/ztos-quiet, from
+ * the shell): apps that make sounds of their own (Telegram) ask for this. */
+static int inhibited;
+
+static void quiet_read(void)
+{
+	char path[300];
+	snprintf(path, sizeof(path), "%s/ztos-quiet", runtime_dir);
+	FILE *f = fopen(path, "r");
+	inhibited = f && fgetc(f) == '1';
+	if (f)
+		fclose(f);
+}
+
+static int get_inhibited(sd_bus *b, const char *path, const char *interface, const char *property,
+	sd_bus_message *reply, void *userdata, sd_bus_error *error)
+{
+	return sd_bus_message_append(reply, "b", inhibited);
+}
+
+static int method_quiet(sd_bus_message *m, void *userdata, sd_bus_error *error)
+{
+	int before = inhibited;
+	quiet_read();
+	if (inhibited != before)
+		sd_bus_emit_properties_changed(bus, "/org/freedesktop/Notifications",
+			"org.freedesktop.Notifications", "Inhibited", NULL);
+	return sd_bus_reply_method_return(m, "");
 }
 
 static const sd_bus_vtable notifications_vtable[] = {
@@ -221,6 +496,7 @@ static const sd_bus_vtable notifications_vtable[] = {
 	SD_BUS_METHOD("CloseNotification", "u", "", method_close, SD_BUS_VTABLE_UNPRIVILEGED),
 	SD_BUS_METHOD("GetCapabilities", "", "as", method_capabilities, SD_BUS_VTABLE_UNPRIVILEGED),
 	SD_BUS_METHOD("GetServerInformation", "", "ssss", method_information, SD_BUS_VTABLE_UNPRIVILEGED),
+	SD_BUS_PROPERTY("Inhibited", "b", get_inhibited, 0, SD_BUS_VTABLE_PROPERTY_EMITS_CHANGE),
 	SD_BUS_SIGNAL("NotificationClosed", "uu", 0),
 	SD_BUS_SIGNAL("ActionInvoked", "us", 0),
 	SD_BUS_VTABLE_END
@@ -229,6 +505,8 @@ static const sd_bus_vtable notifications_vtable[] = {
 static const sd_bus_vtable ztos_vtable[] = {
 	SD_BUS_VTABLE_START(0),
 	SD_BUS_METHOD("Invoke", "u", "", method_invoke, SD_BUS_VTABLE_UNPRIVILEGED),
+	SD_BUS_METHOD("Quit", "u", "", method_quit, SD_BUS_VTABLE_UNPRIVILEGED),
+	SD_BUS_METHOD("Quiet", "", "", method_quiet, SD_BUS_VTABLE_UNPRIVILEGED),
 	SD_BUS_VTABLE_END
 };
 
@@ -648,14 +926,25 @@ static void on_usr1(int sig)
 
 int main(int argc, char **argv)
 {
-	if (argc == 3 && !strcmp(argv[1], "--invoke")) {
+	if (argc == 3 && (!strcmp(argv[1], "--invoke") || !strcmp(argv[1], "--quit"))) {
 		/* one tap, from the shell: it must not block a frame on the bus */
 		sd_bus *caller = NULL;
 		int called = sd_bus_open_user(&caller);
 		if (called >= 0)
 			called = sd_bus_call_method(caller, "org.freedesktop.Notifications",
-				"/org/freedesktop/Notifications", "org.ztos.Notifications1", "Invoke",
+				"/org/freedesktop/Notifications", "org.ztos.Notifications1",
+				!strcmp(argv[1], "--quit") ? "Quit" : "Invoke",
 				NULL, NULL, "u", (uint32_t)strtoul(argv[2], NULL, 10));
+		sd_bus_flush_close_unref(caller);
+		return called < 0;
+	}
+	if (argc == 2 && !strcmp(argv[1], "--quiet")) {
+		/* the ringer or do not disturb changed: look at the shell's file */
+		sd_bus *caller = NULL;
+		int called = sd_bus_open_user(&caller);
+		if (called >= 0)
+			called = sd_bus_call_method(caller, "org.freedesktop.Notifications",
+				"/org/freedesktop/Notifications", "org.ztos.Notifications1", "Quiet", NULL, NULL, "");
 		sd_bus_flush_close_unref(caller);
 		return called < 0;
 	}
@@ -669,6 +958,7 @@ int main(int argc, char **argv)
 	signal(SIGHUP, on_hup);
 	signal(SIGUSR1, on_usr1);
 
+	quiet_read();
 	int r = sd_bus_open_user(&bus);
 	if (r < 0) {
 		/* without a session bus there is still push */
@@ -688,6 +978,14 @@ int main(int argc, char **argv)
 			fprintf(stderr, "ztnotifyd: could not become the notification service: %s\n", strerror(-r));
 		else
 			fprintf(stderr, "ztnotifyd: the session's notification service\n");
+		r = sd_bus_add_object_vtable(bus, NULL, "/StatusNotifierWatcher",
+			"org.kde.StatusNotifierWatcher", watcher_vtable, NULL);
+		if (r >= 0)
+			r = sd_bus_request_name(bus, "org.kde.StatusNotifierWatcher", 0);
+		if (r < 0)
+			fprintf(stderr, "ztnotifyd: could not list background apps: %s\n", strerror(-r));
+		sd_bus_add_match(bus, NULL, "type='signal',sender='org.freedesktop.DBus',"
+			"interface='org.freedesktop.DBus',member='NameOwnerChanged',arg2=''", tray_owner_changed, NULL);
 		/* players coming and going, and what they say of themselves */
 		sd_bus_add_match(bus, NULL, "type='signal',sender='org.freedesktop.DBus',"
 			"interface='org.freedesktop.DBus',member='NameOwnerChanged',"
@@ -703,6 +1001,9 @@ int main(int argc, char **argv)
 		if (resend) {
 			resend = 0;
 			media_told[0] = 0;
+			for (int i = 0; i < MAX_TRAY; i++)
+				if (trays[i].nid)
+					tray_tell(&trays[i]);
 			for (int i = 0; i < MAX_PLAYERS; i++)
 				told[i].sent[0] = 0;
 			media_look_at = now_ms() + 300;

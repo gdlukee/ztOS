@@ -397,7 +397,7 @@ struct zt_toplevel {
     bool background_hidden;
 	bool introduced;	/* it has been in front before */
 	bool android_runtime;	/* resize Android layouts above the keyboard */
-	struct zt_toplevel *asker;	/* a file chooser: the app it was opened over, shown again after it */
+	struct zt_toplevel *asker;	/* a file chooser, or an app's second window: what it was opened over, shown again after it */
 	bool text_input;	/* asks for the keyboard by text-input-v3 (GTK, Qt): resized above it too */
 	int osk_seen_h;		/* its height when it was last seen to change under the keyboard */
 	bool waydroid_ime;	/* Android IME visibility drives the host keyboard */
@@ -734,6 +734,9 @@ struct zt_server {
 	double wall_land_w;
 	uint32_t accent;
 	bool haptics_enabled;
+	bool dnd;		/* do not disturb: notifications are kept, and that is all (calls ring) */
+	int ring_back;		/* the ringer's level before its quick action silenced it */
+	char note_sound[400];	/* the next notification's own sound: a file, "-" for none */
 	int nav_center_icon;
 	int units;		/* Start: small tiles per row; twice the medium columns */
 	int units_cfg;		/* as the config has it (Desktop Mode adds DESK_UNITS_MORE: place_tiles) */
@@ -901,6 +904,9 @@ struct zt_server {
 		uint32_t nid;		/* ztnotifyd's id, when a tap is to reach its sender */
 		time_t at;
 		bool expanded;		/* tapped in the action centre: all of its text */
+		bool tray;		/* no notification: an app that says it runs in the background.
+					 * These stand last, are not cleared, and count for nothing */
+		pid_t pid;		/* its process, or 0 where only its name (who) is known */
 	} notes[MAX_NOTES];
 	int n_notes;
 	/* The action centre's list scrolls. Each notification (with its app's
@@ -4263,7 +4269,7 @@ static char *trim(char *s) {
  * actions puts one in each of the eight places; `quick` in the config). */
 enum quick {
 	Q_WIFI, Q_DATA, Q_BLUETOOTH, Q_AIRPLANE, Q_ROTATION, Q_FLASHLIGHT, Q_LOCATION,
-	Q_BRIGHTNESS, Q_SETTINGS, Q_VIBRATE, Q_SCREENSHOT, Q_RECORD, Q_NONE, Q_COUNT,
+	Q_BRIGHTNESS, Q_SETTINGS, Q_VIBRATE, Q_SCREENSHOT, Q_RECORD, Q_RINGER, Q_QUIET, Q_NONE, Q_COUNT,
 };
 static const struct { const char *id, *icon, *label; } QUICK[Q_COUNT] = {
 	{ "wifi", "wifi", "WI-FI" }, { "data", "", "MOBILE DATA" },
@@ -4271,7 +4277,8 @@ static const struct { const char *id, *icon, *label; } QUICK[Q_COUNT] = {
 	{ "rotation", "rotation", "ROTATION LOCK" }, { "flashlight", "flashlight", "FLASHLIGHT" },
 	{ "location", "location", "LOCATION" }, { "brightness", "brightness", "BRIGHTNESS" },
 	{ "settings", "gear", "ALL SETTINGS" }, { "vibrate", "", "VIBRATION" },
-	{ "screenshot", "camera", "SCREENSHOT" }, { "record", "record", "RECORD SCREEN" }, { "none", "", "" },
+	{ "screenshot", "camera", "SCREENSHOT" }, { "record", "record", "RECORD SCREEN" },
+	{ "ringer", "", "RINGER" }, { "quiet", "", "DO NOT DISTURB" }, { "none", "", "" },
 };
 static const int QUICK_DEFAULT[8] = {
 	Q_WIFI, Q_DATA, Q_BLUETOOTH, Q_AIRPLANE, Q_ROTATION, Q_FLASHLIGHT, Q_BRIGHTNESS, Q_SETTINGS,
@@ -4971,6 +4978,8 @@ static void load_config(struct zt_server *server) {
 		} else if (strcmp(key, "split_mode") == 0) {
 			/* the form the split opens in: rail (the default) or flow */
 			server->cf_flow_kept = strcmp(value, "flow") == 0;
+		} else if (strcmp(key, "do_not_disturb") == 0) {
+			server->dnd = strcmp(value, "on") == 0 || strcmp(value, "1") == 0;
 		} else if (strcmp(key, "rotation_lock") == 0) {
 			/* the ROTATION LOCK quick action: upright whatever the sensor says */
 			server->rotation_lock = strcmp(value, "on") == 0 || strcmp(value, "1") == 0;
@@ -7809,6 +7818,7 @@ static void draw_wifi(cairo_t *cr, double x, double base, double s, int bars,
 }
 
 static void draw_shade(struct zt_server *server);
+static void draw_moon(cairo_t *cr, double x, double y, double s);
 
 /* The mark of the network the data goes over: a small arrow up and to the
  * left, in a square of side `s` whose top left corner is (x, y). (Drawn
@@ -8036,6 +8046,11 @@ static void status_row(struct zt_server *server, cairo_t *cr, bool details, bool
 		}
 		draw_icon(cr, "bluetooth", x + s * 0.35, base - s / 2, s);
 		st_cell_put(server, ST_BT, x + s * 0.35 - s / 2, base - s, x + s * 0.35 + s / 2, base);
+	}
+	if (server->bt_on) x += cell * 1.25 * 0.85 + 6;	/* (its place kept as it blinks) */
+	if (server->dnd) {
+		cairo_set_source_rgb(cr, fgr, fgg, fgb);
+		draw_moon(cr, x, base - cell * 1.1, cell * 1.05);
 	}
 	cairo_set_source_rgb(cr, fgr, fgg, fgb);
 
@@ -8543,6 +8558,7 @@ static void plug_over(struct zt_server *server, float oy, bool lock) {
 static int note_apps(struct zt_server *server, const char **names, int *counts, int cap) {
 	int n = 0;
 	for (int i = 0; i < server->n_notes; i++) {
+		if (server->notes[i].tray) continue;
 		const char *app = server->notes[i].app[0] ? server->notes[i].app : "System";
 		int k = 0;
 		while (k < n && strcmp(names[k], app) != 0) k++;
@@ -9106,7 +9122,8 @@ static double shade_links_y(struct zt_server *server) {
 }
 
 /* What is at (x, y) of the panel: 0..7 a quick action, 8 CLEAR ALL,
- * 9 ALL SETTINGS, 10 the bar along the bottom, 20.. a notification, -1 nothing. */
+ * 9 ALL SETTINGS, 10 the bar along the bottom, 20.. a notification, 40.. a
+ * background app's cross, -1 nothing. */
 static int shade_hit(struct zt_server *server, double x, double y) {
 	for (int i = 0; i < 8 && server->desk_shade_entry < 0; i++) {	/* desk: no actions under an entry's data */
 		double tx, ty, tw, th;
@@ -9130,11 +9147,37 @@ static int shade_hit(struct zt_server *server, double x, double y) {
 			double from = server->note_ty[k] + (server->note_head[k] ? NOTE_HEAD_H : 0) - 4;
 			if (at >= from && at < server->note_ty[k] + server->note_th[k] -
 					(server->note_last[k] ? NOTE_GROUP_GAP : 0) - 12) {
+				if (server->notes[server->note_slot[k]].tray && x >= server->width - 56) {
+					return 40 + server->note_slot[k];	/* its cross */
+				}
 				return 20 + server->note_slot[k];
 			}
 		}
 	}
 	return -1;
+}
+
+/* A crescent (do not disturb) and a bell (the ringer), in a square of side s
+ * whose top left corner is (x, y), in the colour that is set. */
+static void draw_moon(cairo_t *cr, double x, double y, double s) {
+	double r = s * 0.46, cx = x + s / 2, cy = y + s / 2;
+	cairo_new_path(cr);
+	cairo_arc(cr, cx, cy, r, 0.12 * M_PI, 1.38 * M_PI);
+	cairo_arc_negative(cr, cx + r * 0.42, cy - r * 0.42, r * 0.80, 1.17 * M_PI, 0.33 * M_PI);
+	cairo_close_path(cr);
+	cairo_fill(cr);
+}
+
+static void draw_bell(cairo_t *cr, double x, double y, double s) {
+	double cx = x + s / 2;
+	cairo_new_path(cr);
+	cairo_move_to(cr, x + s * 0.12, y + s * 0.74);
+	cairo_curve_to(cr, x + s * 0.30, y + s * 0.60, x + s * 0.20, y + s * 0.10, cx, y + s * 0.10);
+	cairo_curve_to(cr, x + s * 0.80, y + s * 0.10, x + s * 0.70, y + s * 0.60, x + s * 0.88, y + s * 0.74);
+	cairo_close_path(cr);
+	cairo_fill(cr);
+	cairo_arc(cr, cx, y + s * 0.80, s * 0.11, 0, M_PI);
+	cairo_fill(cr);
 }
 
 /* One quick action, drawn with its top left corner at the origin. */
@@ -9160,7 +9203,8 @@ static void shade_tile_draw(struct zt_server *server, cairo_t *cr, int i, double
 	bool on = q == Q_WIFI ? server->shade_wifi : q == Q_AIRPLANE ? server->shade_airplane :
 		q == Q_DATA ? server->cell_data_on : q == Q_VIBRATE ? server->haptics_enabled :
 		q == Q_FLASHLIGHT ? server->shade_torch : q == Q_BLUETOOTH ? server->shade_bt :
-		q == Q_ROTATION ? server->rotation_lock : q == Q_RECORD ? server->rec_pid > 0 : q == Q_BRIGHTNESS;
+		q == Q_ROTATION ? server->rotation_lock : q == Q_RECORD ? server->rec_pid > 0 :
+		q == Q_RINGER ? server->ring_volume > 0 : q == Q_QUIET ? server->dnd : q == Q_BRIGHTNESS;
 	bool desk_q = server->desk_avail && q == Q_FLASHLIGHT;	/* the flashlight's place: Desktop Mode */
 	if (desk_q) {
 		missing = false;
@@ -9186,7 +9230,11 @@ static void shade_tile_draw(struct zt_server *server, cairo_t *cr, int i, double
 		/* the bars with the data's arrow over them */
 		draw_signal(cr, 8, 8 + 17, 22, 14, 5, -1, ink, ink, ink);
 		draw_data_arrow(cr, 8, 8, 7, ink, ink, ink);
-	} else if (q == Q_VIBRATE) {
+	} else if (q == Q_QUIET) {
+		draw_moon(cr, 8, 8, 18);
+	} else if (q == Q_RINGER && server->ring_volume > 0) {
+		draw_bell(cr, 8, 8, 18);
+	} else if (q == Q_VIBRATE || q == Q_RINGER) {
 		/* a phone standing, and the lines of its shaking either side */
 		cairo_set_line_width(cr, 1.6);
 		cairo_rectangle(cr, 8 + 6, 8 + 0.8, 8, 16.4);
@@ -9210,6 +9258,8 @@ static void shade_tile_draw(struct zt_server *server, cairo_t *cr, int i, double
 		snprintf(label, sizeof(label), "%s", server->desk_mode ? "TABLET MODE" : "DESKTOP MODE");
 	} else if (q == Q_BRIGHTNESS) {
 		snprintf(label, sizeof(label), "BRIGHTNESS %d%%", server->shade_brightness);
+	} else if (q == Q_RINGER) {
+		snprintf(label, sizeof(label), "%s", server->ring_volume > 0 ? "RINGER ON" : "VIBRATE");
 	} else {
 		snprintf(label, sizeof(label), "%s", QUICK[q].label);
 	}
@@ -9259,6 +9309,18 @@ static void note_draw(struct zt_server *server, cairo_t *cr, int slot) {
 	localtime_r(&server->notes[i].at, &tm_at);
 	strftime(when, sizeof(when), tm_at.tm_yday == tm_now.tm_yday &&
 		tm_at.tm_year == tm_now.tm_year ? "%H:%M" : "%a", &tm_at);
+	if (server->notes[i].tray) {
+		/* no time: a cross that quits it (shade_hit) */
+		double cx = server->width - 14 - 8, cy = y + 19;
+		when[0] = 0;
+		set_rgb(cr, shell_fg_color(server));
+		cairo_set_line_width(cr, 1.6);
+		cairo_move_to(cr, cx - 6, cy - 6);
+		cairo_line_to(cr, cx + 6, cy + 6);
+		cairo_move_to(cr, cx + 6, cy - 6);
+		cairo_line_to(cr, cx - 6, cy + 6);
+		cairo_stroke(cr);
+	}
 	double when_w = text_width(when, FONT_REGULAR, 13.5);
 	set_rgb(cr, shell_fg_color(server));
 	draw_text(cr, server->notes[i].title, FONT_SEMIBOLD, 14.5, 14, y,
@@ -9371,7 +9433,8 @@ static uint64_t shade_tile_sig(struct zt_server *server, int i, double w, double
 	bool on = q == Q_WIFI ? server->shade_wifi : q == Q_AIRPLANE ? server->shade_airplane :
 		q == Q_DATA ? server->cell_data_on : q == Q_VIBRATE ? server->haptics_enabled :
 		q == Q_FLASHLIGHT ? server->shade_torch : q == Q_BLUETOOTH ? server->shade_bt :
-		q == Q_ROTATION ? server->rotation_lock : q == Q_RECORD ? server->rec_pid > 0 : q == Q_BRIGHTNESS;
+		q == Q_ROTATION ? server->rotation_lock : q == Q_RECORD ? server->rec_pid > 0 :
+		q == Q_RINGER ? server->ring_volume > 0 : q == Q_QUIET ? server->dnd : q == Q_BRIGHTNESS;
 	uint64_t s = (uint64_t)q;
 	if (q == Q_FLASHLIGHT && server->desk_avail) {
 		s = s * 31 + 2 + (uint64_t)server->desk_mode;	/* Desktop Mode's tile */
@@ -12731,11 +12794,82 @@ static void note_remove(struct zt_server *server, int i) {
 	lock_notes_changed(server);
 }
 
+/* Room for a new one at the front; the oldest goes when the list is full. */
+static void notes_push(struct zt_server *server) {
+	if (server->n_notes == MAX_NOTES) {
+		int last = MAX_NOTES - 1;
+		while (last > 0 && server->notes[last].tray) last--;
+		memmove(&server->notes[last], &server->notes[last + 1], sizeof(server->notes[0]) * (size_t)(MAX_NOTES - 1 - last));
+		server->n_notes--;
+	}
+	memmove(&server->notes[1], &server->notes[0], sizeof(server->notes[0]) * (size_t)server->n_notes);
+	memset(&server->notes[0], 0, sizeof(server->notes[0]));
+	server->n_notes++;
+	server->notes_dirty = true;
+}
+
+/* All cleared, but for the apps in the background. */
+static void notes_clear(struct zt_server *server) {
+	int kept = 0;
+	for (int i = 0; i < server->n_notes; i++) {
+		if (server->notes[i].tray) server->notes[kept++] = server->notes[i];
+	}
+	server->n_notes = kept;
+	server->notes_dirty = true;
+}
+
+/* tray NID|PID|WHO|APP: an app that runs on with no window, or may (from
+ * ztnotifyd, which hears it as a desktop's tray would). notifyclose NID ends it. */
+#define MAX_TRAY 4
+static void note_tray(struct zt_server *server, uint32_t nid, pid_t pid, const char *who, const char *app) {
+	int trays = 0;
+	for (int i = 0; i < server->n_notes; i++) {
+		if (server->notes[i].tray && server->notes[i].nid == nid) return;
+		trays += server->notes[i].tray;
+	}
+	if (trays >= MAX_TRAY) return;
+	if (server->n_notes == MAX_NOTES) {	/* the oldest notification makes room */
+		int last = MAX_NOTES - 1;
+		while (last > 0 && server->notes[last].tray) last--;
+		note_remove(server, last);
+	}
+	int i = server->n_notes++;
+	memset(&server->notes[i], 0, sizeof(server->notes[i]));
+	snprintf(server->notes[i].app, sizeof(server->notes[i].app), "%s", app);
+	snprintf(server->notes[i].who, sizeof(server->notes[i].who), "%s", who);
+	snprintf(server->notes[i].title, sizeof(server->notes[i].title), "open in the background");
+	snprintf(server->notes[i].text, sizeof(server->notes[i].text), "Tap to open it, or the cross to quit it.");
+	server->notes[i].nid = nid;
+	server->notes[i].tray = true;
+	server->notes[i].pid = pid;
+	server->notes[i].at = time(NULL);
+	server->notes_dirty = true;
+	wlr_log(WLR_INFO, "in the background: %s", app);
+}
+
 /* A tap on a notification whose sender offered to open: it hears of it. */
 static void note_invoke(uint32_t nid) {
 	char id[16];
 	snprintf(id, sizeof(id), "%u", nid);
 	run_detached("ztnotifyd", "--invoke", id, NULL);
+}
+
+/* Whether apps should keep their own sounds to themselves: ztnotifyd passes it
+ * on (the Notifications service's "Inhibited"), from this file. */
+static void waydroid_ringer(void);
+static void quiet_tell(struct zt_server *server) {
+	static int told = -1;
+	int quiet = server->dnd || server->ring_volume == 0;
+	const char *runtime = getenv("XDG_RUNTIME_DIR");
+	char path[256];
+	if (quiet == told || !runtime) return;
+	told = quiet;
+	snprintf(path, sizeof(path), "%s/ztos-quiet", runtime);
+	FILE *f = fopen(path, "w");
+	if (!f) return;
+	fprintf(f, "%d\n", quiet);
+	fclose(f);
+	run_detached("ztnotifyd", "--quiet", NULL, NULL);
 }
 
 static void shade_activate(struct zt_server *server, int index) {
@@ -12821,6 +12955,31 @@ static void shade_activate(struct zt_server *server, int index) {
 			wl_event_source_timer_update(server->rec_timer, 700);
 		}
 		break;
+	case 100 + Q_RINGER:	/* the ringer's sound, or only the buzz: volume 0, and back */
+		if (server->ring_volume > 0) {
+			server->ring_back = server->ring_volume;
+			server->ring_volume = 0;
+		} else {
+			server->ring_volume = server->ring_back > 0 ? server->ring_back : VOLUME_MAX / 2;
+		}
+		config_keep("ring_volume", (server->ring_volume * 100 + VOLUME_MAX - 1) / VOLUME_MAX);
+		hap(server, server->ring_volume ? HAP_TAP : HAP_HEAVY, HG_SYSTEM);
+		ui_sound(server, UIS_PIP);
+		waydroid_ringer();
+		quiet_tell(server);
+		draw_shade(server);
+		damage(server);
+		break;
+	case 100 + Q_QUIET:
+		server->dnd = !server->dnd;
+		config_keep("do_not_disturb", server->dnd);
+		hap(server, HAP_CLICK, HG_SYSTEM);
+		wlr_log(WLR_INFO, "do not disturb %s", server->dnd ? "on" : "off");
+		quiet_tell(server);
+		draw_shade(server);
+		draw_status(server);
+		damage(server);
+		break;
 	case 100 + Q_LOCATION:
 	case 100 + Q_NONE:
 		break;	/* nothing behind them yet: see shade_tile_draw */
@@ -12869,8 +13028,7 @@ static void shade_activate(struct zt_server *server, int index) {
 		launch_cmd(server, "ztsettings");
 		break;
 	case 8: /* CLEAR ALL */
-		server->n_notes = 0;
-		server->notes_dirty = true;
+		notes_clear(server);
 		server->note_scroll = 0;
 		server->note_v = 0;
 		lock_notes_changed(server);
@@ -12885,7 +13043,30 @@ static void shade_activate(struct zt_server *server, int index) {
 		shade_set_open(server, false);
 		break;
 	default:
+		if (index >= 40 && index - 40 < server->n_notes && server->notes[index - 40].tray) {
+			char id[16];
+			snprintf(id, sizeof(id), "%u", server->notes[index - 40].nid);
+			wlr_log(WLR_INFO, "in the background: quit %s", server->notes[index - 40].app);
+			run_detached("ztnotifyd", "--quit", id, NULL);	/* (gone from the list once it has) */
+			break;
+		}
 		if (index >= 20 && index - 20 < server->n_notes) {
+			if (server->notes[index - 20].tray) {
+				/* its window if it has one, else it is asked for one */
+				struct zt_toplevel *t, *found = NULL;
+				const char *whose = server->notes[index - 20].who;
+				wl_list_for_each(t, &server->toplevels, link) {
+					const char *id = t->xdg_toplevel->app_id;
+					if (!found && t->mapped && !t->background_hidden && (server->notes[index - 20].pid ?
+							toplevel_pid(t) == server->notes[index - 20].pid :
+							id && !strcasecmp(id, whose))) found = t;
+				}
+				if (found) show_toplevel(server, found);
+				else note_invoke(server->notes[index - 20].nid);
+				shade_set_open(server, false);
+				damage(server);
+				break;
+			}
 			if (server->notes[index - 20].nid) {
 				/* its sender opens it */
 				note_invoke(server->notes[index - 20].nid);
@@ -13621,7 +13802,12 @@ static void xdg_toplevel_map(struct wl_listener *listener, void *data) {
 	}
 	toplevel->mapped = true;
 	if (app_id && server->shown && server->shown != toplevel &&
-			(!strcmp(app_id, "ztfiles-pick") || !strcmp(app_id, "xdg-desktop-portal-gtk"))) {
+			(!strcmp(app_id, "ztfiles-pick") || !strcmp(app_id, "xdg-desktop-portal-gtk") ||
+			/* another window of the app in front: a picture, a dialog (all
+			 * of Android's are one client's) */
+			(strncasecmp(app_id, "waydroid", 8) != 0 &&
+			wl_resource_get_client(toplevel->xdg_toplevel->resource) ==
+				wl_resource_get_client(server->shown->xdg_toplevel->resource)))) {
 		toplevel->asker = server->shown;
 	}
     bool matches = true;
@@ -15076,15 +15262,11 @@ static void note_quiet(struct zt_server *server, const char *who, const char *ap
 	while (i < server->n_notes && (strcmp(server->notes[i].app, app) || strcmp(server->notes[i].title, title)))
 		i++;
 	if (i == server->n_notes) {
-		memmove(&server->notes[1], &server->notes[0], sizeof(server->notes[0]) * (MAX_NOTES - 1));
-		memset(&server->notes[0], 0, sizeof(server->notes[0]));
+		notes_push(server);
 		i = 0;
 		snprintf(server->notes[0].app, sizeof(server->notes[0].app), "%s", app);
 		snprintf(server->notes[0].title, sizeof(server->notes[0].title), "%s", title);
 		server->notes[0].at = time(NULL);
-		if (server->n_notes < MAX_NOTES) {
-			server->n_notes++;
-		}
 	}
 	snprintf(server->notes[i].who, sizeof(server->notes[i].who), "%s", who);
 	snprintf(server->notes[i].text, sizeof(server->notes[i].text), "%s", text);
@@ -15143,20 +15325,48 @@ static void shade_notes_changed(struct zt_server *server) {
 	draw_shade(server);
 }
 
+static const char *note_sound_arg(const char *level, const char *file) {
+	static char both[440];
+	snprintf(both, sizeof(both), "%s|%s", level, file);
+	return both;
+}
+
+/* A notification's sound: its app's own file where it gave one, at the
+ * ringer's level; else ztOS's. Nothing at level 0, or if the app wants none. */
+static void note_ring(struct zt_server *server) {
+	char file[sizeof(server->note_sound)], level[16];
+	struct stat st;
+	snprintf(file, sizeof(file), "%s", server->note_sound);
+	server->note_sound[0] = 0;
+	if (!server->ring_volume || !strcmp(file, "-")) return;
+	if (file[0] == '/' && stat(file, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0 &&
+			st.st_size < 4 << 20 && access(file, R_OK) == 0) {
+		snprintf(level, sizeof(level), "%.2f", (double)server->ring_volume / VOLUME_MAX);
+		run_detached("sh", "-c", "timeout 10 pw-play --volume \"${0%%|*}\" \"${0#*|}\"", note_sound_arg(level, file));
+		return;
+	}
+	ui_sound(server, UIS_NOTIFY);
+}
+
 static void note_add_from(struct zt_server *server, const char *who, const char *app, const char *title, const char *text) {
-	memmove(&server->notes[1], &server->notes[0], sizeof(server->notes[0]) * (MAX_NOTES - 1));
-	server->notes_dirty = true;
-	memset(&server->notes[0], 0, sizeof(server->notes[0]));
+	notes_push(server);
 	snprintf(server->notes[0].app, sizeof(server->notes[0].app), "%s", app);
 	snprintf(server->notes[0].title, sizeof(server->notes[0].title), "%s", title);
 	snprintf(server->notes[0].text, sizeof(server->notes[0].text), "%s", text);
 	snprintf(server->notes[0].who, sizeof(server->notes[0].who), "%s", who);
 	server->notes[0].at = time(NULL);
-	if (server->n_notes < MAX_NOTES) {
-		server->n_notes++;
-	}
 	wlr_log(WLR_INFO, "notification from %s", app);	/* (never who or what: a log is kept) */
-	ui_sound(server, UIS_NOTIFY);
+	if (server->dnd) {
+		/* do not disturb: it is in the list, and that is all */
+		server->note_sound[0] = 0;
+		if (server->width) {
+			shade_notes_changed(server);
+			lock_notes_changed(server);
+			damage(server);
+		}
+		return;
+	}
+	note_ring(server);
 	if (server->width == 0) {
 		return;	/* no screen yet: it is in the list when there is one */
 	}
@@ -15546,6 +15756,7 @@ static void waydroid_ringer(void) {
 static int volume_pip(void *data) {
     ui_sound(data, UIS_PIP);	/* once, at the level the keys came to rest on */
     waydroid_ringer();
+    quiet_tell(data);
     return 0;
 }
 
@@ -16538,6 +16749,7 @@ static void retro_feed(struct zt_server *server) {
 	st.gpu = server->dm_gpu;
 	/* the apps with notifications waiting: their dock icons pulse */
 	for (int k = 0; k < server->n_notes && st.n_notif < DM_MAX_NOTIF; k++) {
+		if (server->notes[k].tray) continue;
 		const char *app = server->notes[k].app[0] ? server->notes[k].app : "System";
 		int i = 0;
 		while (i < st.n_notif && strcasecmp(st.notif[i], app) != 0) i++;
@@ -19770,8 +19982,7 @@ static void ctl_command(struct zt_server *server, char *line) {
         }
 	} else if (strcmp(line, "clearnotes") == 0) {
 		/* as CLEAR ALL in the Action Center */
-		server->n_notes = 0;
-		server->notes_dirty = true;
+		notes_clear(server);
 		server->note_scroll = 0;
 		server->note_v = 0;
 		lock_notes_changed(server);
@@ -19799,6 +20010,22 @@ static void ctl_command(struct zt_server *server, char *line) {
 			*title++ = 0;
 			*text++ = 0;
 			note_by_id(server, (uint32_t)strtoul(num, NULL, 10), quiet, who, app, title, text);
+		}
+	} else if (strncmp(line, "notesound ", 10) == 0) {
+		/* for the notification in the next line: a file of its own, or - for none */
+		snprintf(server->note_sound, sizeof(server->note_sound), "%s", line + 10);
+	} else if (strncmp(line, "tray ", 5) == 0) {
+		char *pid = strchr(line + 5, '|'), *who = pid ? strchr(pid + 1, '|') : NULL;
+		char *app = who ? strchr(who + 1, '|') : NULL;
+		if (app) {
+			*pid++ = 0;
+			*who++ = 0;
+			*app++ = 0;
+			note_tray(server, (uint32_t)strtoul(line + 5, NULL, 10), (pid_t)atoi(pid), who, app);
+			if (server->width) {
+				shade_notes_changed(server);
+				damage(server);
+			}
 		}
 	} else if (strncmp(line, "notifyclose ", 12) == 0) {
 		uint32_t nid = (uint32_t)strtoul(line + 12, NULL, 10);
@@ -25184,6 +25411,7 @@ static int reload(int signal_number, void *data) {
 	rot_tell_sensor(server);	/* `rotation` or `rotation_lock` may have changed */
 	if (ring_before > 0 && server->ring_volume == 0) hap(server, HAP_TAP, HG_SYSTEM);
 	if (ring_before != server->ring_volume) waydroid_ringer();
+	quiet_tell(server);
 	server->scale = scale;
 	retro_setup(server);
 	retro_apps(server);
@@ -25744,6 +25972,7 @@ int main(int argc, char *argv[]) {
     auth_init(&server);
     run_detached("ztos-polkit-agent", NULL, NULL, NULL);
 	run_detached("/usr/local/bin/ztos-sounds", NULL, NULL, NULL);
+	quiet_tell(&server);	/* (as the last session left the ringer and do not disturb) */
 	{
 		char percent[16];
 		snprintf(percent, sizeof(percent), "%d%%", server.volume * 100 / VOLUME_MAX);

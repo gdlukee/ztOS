@@ -113,7 +113,7 @@ tap(180, ROW(0, 302)); time.sleep(1)
 said = a.communicate(timeout=20)[0]
 check("one tap a folder, one a file: " + said.strip()[:90], "uint32 0" in said and "Downloads/file%20003.txt" in said)
 check(f"and back to the app that asked ({shown()})", shown() == "org.asker.app")
-a = ask("OpenFile", "{}"); time.sleep(2); tell("nav back"); said = a.communicate(timeout=20)[0]
+a = ask("OpenFile", "{}"); time.sleep(3); tell("nav back"); said = a.communicate(timeout=20)[0]
 check("put away: nothing chosen", "uint32 1" in said)
 a = ask("SaveFile", "{'current_name': <'new.txt'>, 'current_folder': <b'/tmp/home/Pictures'>}"); time.sleep(2.2); picture("save")
 tap(180, 266, 1.5); said = a.communicate(timeout=20)[0]
