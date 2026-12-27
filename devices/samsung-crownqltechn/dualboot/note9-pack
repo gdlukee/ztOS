@@ -1,0 +1,216 @@
+#!/usr/bin/python3 -I
+"""On the laptop: puts ztOS and Android in one boot image, with a start menu.
+
+  note9-pack ZTOS-BOOT.img ANDROID-BOOT.img OUT.img [--uboot u-boot.bin]
+
+ztOS's image is the one build-boot.sh makes, Android's an ordinary boot.img.
+--uboot swaps in another U-Boot (it must have the pickos command). The image
+keeps Android's options, version and patch level in its header: Samsung's
+bootloader adds to the first, and Android's encryption depends on the others.
+"""
+import argparse, gzip, hashlib, os, re, struct, subprocess, sys, tempfile, zlib
+
+BOOT = 64 * 1024 * 1024
+FDT = b"\xd0\x0d\xfe\xed"
+os.environ["SOURCE_DATE_EPOCH"] = "0"  # the same parts always make the same image
+
+
+def stop(why):
+    sys.exit(f"STOPPED: {why}")
+
+
+class Image:
+    def __init__(self, path):
+        d = open(path, "rb").read()
+        if d[:8] != b"ANDROID!":
+            stop(f"{path} is not a boot image.")
+        ks, _, rs, _, ss, _, _, page, ver, osv = struct.unpack("<10I", d[8:48])
+        if ver > 2:
+            stop(f"{path} is a newer kind of boot image (version {ver}) that this does not know.")
+        up = lambda n: -(-n // page) * page
+        self.kernel = d[page:page + ks]
+        self.ramdisk = d[page + up(ks):page + up(ks) + rs]
+        if len(self.kernel) != ks or len(self.ramdisk) != rs or not ks or not rs:
+            stop(f"{path} is cut short.")
+        text = lambda b: b.split(b"\0")[0].decode("ascii")
+        self.cmdline = text(d[64:576]) + text(d[608:1632])
+        self.osv = osv
+
+
+def split_kernel(blob, what):
+    """gzip data and what comes after it"""
+    if blob[:2] != b"\x1f\x8b":
+        stop(f"{what}'s kernel is not packed with gzip.")
+    z = zlib.decompressobj(31)
+    raw = z.decompress(blob) + z.flush()
+    if not z.eof:
+        stop(f"{what}'s kernel is damaged.")
+    return blob[:len(blob) - len(z.unused_data)], raw, z.unused_data
+
+
+def version(raw):
+    m = re.search(rb"Linux version (\d[\w.+-]{1,49})", raw)
+    return m[1].decode() if m else "unknown kernel"
+
+
+def dtbs(rest):
+    out = []
+    while rest[:4] == FDT:
+        n = struct.unpack(">I", rest[4:8])[0]
+        out.append(rest[:n])
+        rest = rest[n:]
+    return out
+
+
+def run(*a):
+    r = subprocess.run(a, capture_output=True, text=True)
+    if r.returncode:
+        stop(f"{a[0]} failed: {r.stderr.strip()}")
+    return r.stdout
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("ztos"), p.add_argument("android"), p.add_argument("out")
+    p.add_argument("--uboot")
+    a = p.parse_args()
+    z, n = Image(a.ztos), Image(a.android)
+
+    _, ub, mock = split_kernel(z.kernel, "ztOS")
+    if a.uboot:
+        ub = open(a.uboot, "rb").read()
+    if b"pickos" not in ub or b"androidargs" not in ub:
+        stop("this U-Boot has no start menu.")
+    if z.ramdisk[:4] != FDT or mock[:4] != FDT:
+        stop(f"{a.ztos} is not a ztOS boot image.")
+
+    kgz, raw, rest = split_kernel(n.kernel, "Android")
+    if raw[56:60] != b"ARMd":
+        stop("Android's kernel is not a 64-bit ARM one.")
+    offset, size = struct.unpack("<QQ", raw[8:24])
+    # up to where the device tree goes, below what the phone's firmware owns
+    if offset != 0x80000 or 0x80000000 + offset + max(size, len(raw)) > 0x83700000:
+        stop("Android's kernel is too big for its place in memory.")
+    if len(raw) > BOOT:
+        stop("Android's kernel is bigger than U-Boot will unpack.")
+    trees = dtbs(rest)
+    if len(trees) != 1:
+        stop(f"Android's kernel has {len(trees)} device trees; exactly 1 is needed.")
+
+    with tempfile.TemporaryDirectory() as t:
+        f = lambda name: os.path.join(t, name)
+
+        def put(name, data):
+            with open(f(name), "wb") as o:
+                o.write(data)
+
+        put("z.itb", z.ramdisk)
+        for prop in ("kernel", "fdt", "initrd", "bootscript"):
+            # the parts of ztOS's own image, as they are
+            run("dumpimage", "-T", "flat_dt", "-p", str(position(z.ramdisk, prop)), "-o", f("z-" + prop), f("z.itb"))
+        put("a-kernel", kgz), put("a-fdt", trees[0]), put("a-initrd", n.ramdisk)
+        zver = version(split_kernel(open(f("z-kernel"), "rb").read(), "ztOS")[1])
+        own = run("fdtget", "-d", "", f("a-fdt"), "/chosen", "bootargs").strip()
+        old = open(f("z-bootscript"), encoding="ascii").read()
+        args = [l for l in old.splitlines() if l.startswith("setenv bootargs ")]
+        if len(args) != 1:
+            stop("ztOS's boot script is not the one this knows.")
+        put("script", f"""setenv bootm_size 0x5000000
+while true; do
+	pickos 5
+	if test "$os" = android; then
+		androidargs $prevbl_initrd_start_addr && bootm $prevbl_initrd_start_addr#android
+	else
+		{args[0]}
+		bootm $prevbl_initrd_start_addr#standard
+	fi
+	echo "$os did not start"
+	sleep 5
+done
+""".encode())
+        part = lambda name, file, kind, extra: f"""
+		{name} {{ description = "{name}"; data = /incbin/("{f(file)}"); type = "{kind}"; arch = "arm64";
+			{extra} hash {{ algo = "sha1"; }}; }};"""
+        at = lambda x: f"load = <{x:#x}>; entry = <{x:#x}>;"
+        plain, packed, linux = 'compression = "none";', 'compression = "gzip";', 'os = "linux";'
+        quoted = own.replace("\\", "\\\\").replace('"', '\\"')
+        put("both.its", f"""/dts-v1/;
+/ {{
+	description = "Samsung Galaxy Note9: ztOS and Android";
+	#address-cells = <1>;
+	images {{{part("bootscript", "script", "script", plain + at(0x90000000))}{
+        part("prebootscript", "script", "script", plain + at(0x90000000))}{
+        part("kernel", "z-kernel", "kernel", linux + packed + at(0x80000000))}{
+        part("fdt", "z-fdt", "flat_dt", plain + at(0x83700000))}{
+        part("initrd", "z-initrd", "ramdisk", linux + plain)}{
+        part("android-kernel", "a-kernel", "kernel", linux + packed + at(0x80000000 + offset))}{
+        part("android-fdt", "a-fdt", "flat_dt", plain + at(0x83700000))}{
+        part("android-initrd", "a-initrd", "ramdisk", linux + plain)}
+	}};
+	configurations {{
+		default = "standard";
+		standard {{ description = "ztOS"; kernel = "kernel"; fdt = "fdt"; ramdisk = "initrd";
+			kernel-version = "{zver}"; }};
+		android {{ description = "Android"; kernel = "android-kernel"; fdt = "android-fdt"; ramdisk = "android-initrd";
+			kernel-version = "{version(raw)}"; own-bootargs = "{quoted}"; }};
+	}};
+}};
+""".encode())
+        run("mkimage", "-q", "-f", f("both.its"), f("both.itb"))
+        # every part comes back out as it went in
+        both = open(f("both.itb"), "rb").read()
+        for name, file in (("kernel", "z-kernel"), ("fdt", "z-fdt"), ("initrd", "z-initrd"), ("bootscript", "script"),
+                           ("android-kernel", "a-kernel"), ("android-fdt", "a-fdt"), ("android-initrd", "a-initrd")):
+            run("dumpimage", "-T", "flat_dt", "-p", str(position(both, name)), "-o", f("back"), f("both.itb"))
+            if open(f("back"), "rb").read() != open(f(file), "rb").read():
+                stop(f"{name} did not come back the same.")
+
+        page = 4096
+        kernel = gzip.compress(ub, 9, mtime=0) + mock
+        cmd = n.cmdline.encode("ascii")
+        if len(cmd) > 1500:
+            stop("Android's option line is too long.")
+        sha = hashlib.sha1()
+        for x in (kernel, both, b""):
+            sha.update(x + struct.pack("<I", len(x)))
+        head = struct.pack("<8s10I16s512s32s1024s", b"ANDROID!", len(kernel), 0x8000, len(both), 0x2000000, 0, 0xf00000,
+                           0x1e00000, page, 0, n.osv, b"SRPQJ19B001", cmd[:511], sha.digest(), cmd[511:])
+        pad = lambda b: b + bytes(-len(b) % page)
+        img = pad(head) + pad(kernel) + pad(both)
+        if len(img) > BOOT:
+            stop(f"both together are {len(img) >> 20} MB; the boot partition holds 64.")
+        with open(a.out + ".part", "wb") as o:
+            o.write(img)
+        os.replace(a.out + ".part", a.out)
+    print(f"ztOS {zver}, Android {version(raw)}")
+    print(f"Both systems are in {a.out} ({len(img) / 1048576:.0f} of 64 MB).")
+
+
+def position(fit, name):
+    """which image in the FIT it is, counted as dumpimage does"""
+    names, depth, at, inside = [], 0, struct.unpack(">I", fit[8:12])[0], False
+    strings = struct.unpack(">I", fit[12:16])[0]
+    while True:
+        tag = struct.unpack(">I", fit[at:at + 4])[0]
+        at += 4
+        if tag == 1:
+            end = fit.index(b"\0", at)
+            node = fit[at:end].decode()
+            at = (end + 4) & ~3
+            depth += 1
+            if depth == 2:
+                inside = node == "images"
+            elif depth == 3 and inside:
+                names.append(node)
+        elif tag == 2:
+            depth -= 1
+        elif tag == 3:
+            at = (at + 8 + struct.unpack(">I", fit[at:at + 4])[0] + 3) & ~3
+        elif tag == 9:
+            break
+    if name not in names:
+        stop(f"there is no {name} in ztOS's image.")
+    return names.index(name)
+
+
+main()

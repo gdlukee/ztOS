@@ -1,0 +1,43 @@
+#!/bin/bash
+# On the laptop, with the USB cable in and the phone in Android or recovery:
+#   note9-switch menu [boot.img]     both systems with the start menu (and a new Android boot image)
+#   note9-switch ztos                only ztOS, no menu
+#   note9-switch android [boot.img]  only Android, no menu
+set -uo pipefail
+ADB=${ADB:-adb} HERE=${NOTE9_IMAGES:-$HOME/Documents/Samsung/Note9/switch} PART=/dev/block/by-name/boot
+stop() { echo "STOPPED: $1"; exit 1; }
+case ${1:-} in
+menu)	f=$HERE/menu.img new=${2:-$HERE/android.img}
+	"$(dirname "$(readlink -f "$0")")/note9-pack" "$HERE/ztos.img" "$new" "$f" --uboot "$HERE/u-boot-menu.bin" || stop "nothing was changed." ;;
+ztos) f=$HERE/ztos.img ;;
+android) f=${2:-$HERE/android.img} ;;
+*) sed -n '2,5p' "$0"; exit 2 ;;
+esac
+[ "$(head -c 8 "$f" 2>/dev/null)" = 'ANDROID!' ] && s=$(stat -Lc %s "$f") && [ "$s" -le 67108864 ] || stop "$f is not a boot image."
+state() { $ADB get-state 2>/dev/null; }
+case $(state) in
+device) echo "Restarting into recovery..."; $ADB reboot recovery || stop "the phone did not listen; start recovery by hand (Volume Up + Bixby + Power)." ;;
+recovery) ;;
+*) echo "Waiting for the phone in recovery (Volume Up + Bixby + Power)..." ;;
+esac
+until [ "$(state)" = recovery ]; do sleep 1; done
+$ADB root > /dev/null 2>&1; sleep 2; until [ "$(state)" = recovery ]; do sleep 1; done
+sh_() { $ADB shell "$@" | tr -d '\r'; }
+[ "$(sh_ id -u)" = 0 ] || stop "recovery did not give full access."
+case $(sh_ getprop ro.product.device) in crownqlte*) ;; *) stop "this is not the Note9." ;; esac
+if [ "$1" != ztos ]; then
+	l=$(sh_ 'dd if=/dev/block/by-name/userdata bs=4096 count=1 2>/dev/null | grep -c ZR_ARCH')
+	[ "$l" = 0 ] || stop "Android has no space of its own; it would erase ztOS."
+fi
+want=$(sha256sum < "$f" | cut -d' ' -f1)
+$ADB push "$f" /tmp/next.img > /dev/null && [ "$(sh_ sha256sum /tmp/next.img | cut -d' ' -f1)" = "$want" ] || stop "the image did not copy properly. Nothing was changed."
+sh_ "dd if=$PART of=/tmp/was.img bs=4194304 2>/dev/null; dd if=/tmp/next.img of=$PART bs=4194304 2>/dev/null; sync; blockdev --flushbufs $PART" > /dev/null
+check() { [ "$(sh_ "head -c $s $PART | sha256sum" | cut -d' ' -f1)" = "$want" ]; }
+if ! check; then
+	sh_ "dd if=/tmp/was.img of=$PART bs=4194304 2>/dev/null; sync; cmp /tmp/was.img $PART && echo back" | grep -q back && stop "it did not write properly; the old image is back."
+	stop "the boot partition is in doubt. Leave the phone in recovery."
+fi
+# from now on the menu is made with this Android boot image
+[ "$1" != menu ] || [ "$new" -ef "$HERE/android.img" ] || { cp "$new" "$HERE/.a" && mv "$HERE/.a" "$HERE/android.img"; }
+case $1 in menu) n="the start menu" ;; ztos) n=ztOS ;; *) n=Android ;; esac
+echo "Done and checked: $n is next. Restarting."; $ADB reboot

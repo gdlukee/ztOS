@@ -1,0 +1,39 @@
+#!/bin/bash
+# On the phone, in ztOS: which system starts next.
+#   note9-boot                    says what is in the boot partition
+#   sudo note9-boot android       puts Android's boot image in, and restarts
+#   sudo note9-boot save-android FILE | save-ztos      keeps a boot image for this
+set -uo pipefail
+trap '' HUP INT
+DIR=${T_DIR:-/var/lib/note9-boot} P=${T_PART:-/dev/disk/by-partlabel/boot}
+stop() { echo "STOPPED: $1"; exit 1; }
+same() { cmp -s -n "$(stat -c %s "$1")" "$1" "$P"; }
+image() { [ "$(head -c 8 "$1" 2>/dev/null)" = 'ANDROID!' ] && [ "$(stat -c %s "$1")" -le 67108864 ]; }
+flush() { sync; [ -n "${T_PART:-}" ] || blockdev --flushbufs "$P"; }
+[ $# = 0 ] || [ "$EUID" = 0 ] || [ -n "${T_PART:-}" ] || stop "run it with sudo."
+case ${1:-} in
+save-android) image "${2:-}" || stop "that is not a boot image."
+	mkdir -p "$DIR" && cp "$2" "$DIR/.a" && sync && mv "$DIR/.a" "$DIR/android.img" && echo "Android's boot image is saved." ;;
+save-ztos) mkdir -p "$DIR" && cat "$P" > "$DIR/.z" && image "$DIR/.z" && cmp -s "$DIR/.z" "$P" && sync && mv "$DIR/.z" "$DIR/ztos.img" &&
+	echo "ztOS's boot image is saved." || stop "could not save ztOS's boot image." ;;
+android)
+	if grep -aqm1 'Note9: ztOS and Android' "$P"; then
+		echo "The start menu is installed: restart, and choose Android there."; exit 0
+	fi
+	image "$DIR/android.img" || stop "there is no Android boot image yet: note9-boot save-android FILE"
+	# Android uses (and may format) whatever is called userdata: never ztOS's own
+	if [ -z "${T_PART:-}" ]; then
+		u=$(readlink -f /dev/disk/by-partlabel/userdata) r=$(readlink -f "$(findmnt -no SOURCE /)")
+		[ -b "$u" ] && [ "$u" != "$r" ] && [ "$(blkid -s LABEL -o value "$u")" != ZR_ARCH ] || stop "Android has no space of its own; it would erase ztOS."
+	fi
+	"$0" save-ztos || exit 1
+	dd if="$DIR/android.img" of="$P" bs=4M conv=fsync,notrunc status=none; flush
+	if ! same "$DIR/android.img"; then
+		dd if="$DIR/ztos.img" of="$P" bs=4M conv=fsync,notrunc status=none; flush
+		same "$DIR/ztos.img" && stop "it did not write properly; ztOS is back in place."
+		stop "the boot partition is in doubt. DO NOT RESTART THE PHONE."
+	fi
+	echo "Android is next. Restarting."; [ -n "${T_PART:-}" ] || systemctl reboot ;;
+'') for s in android ztos; do [ -r "$DIR/$s.img" ] && echo "saved: $s, $(date -r "$DIR/$s.img" '+%d %b %H:%M')"; done; exit 0 ;;
+*) sed -n '2,5p' "$0"; exit 2 ;;
+esac
