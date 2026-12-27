@@ -1,0 +1,161 @@
+#!/usr/bin/python3
+"""Where the Note9's battery goes.
+
+  note9-battery log       notes it down, once a minute (the service runs this)
+  note9-battery report    what was found so far
+
+Everything stays in ~/.local/share/note9-battery: numbers, and the names of
+programs and interrupts. No titles, addresses, messages or places.
+"""
+import collections, glob, json, os, sys, time
+DIR = os.environ.get("NOTE9_BATTERY", os.path.expanduser("~/.local/share/note9-battery"))
+ROOT = os.environ.get("NOTE9_ROOT", "")		# another / to read from, for the test
+EVERY, DAYS, TOP = float(os.environ.get("NOTE9_EVERY", 60)), 14, 8
+HZ = os.sysconf("SC_CLK_TCK")
+
+
+def read(path, default=""):
+    try:
+        with open(ROOT + path) as f:
+            return f.read().strip()
+    except OSError:
+        return default
+
+
+def first(pattern):
+    return next(iter(sorted(glob.glob(ROOT + pattern))), "")[len(ROOT):]
+
+
+def number(path):
+    try:
+        return int(read(path))
+    except ValueError:
+        return None
+
+
+def programs():
+    """CPU seconds so far, by (pid, start): the name and the time"""
+    out = {}
+    for p in os.listdir(ROOT + "/proc"):
+        if p.isdigit():
+            s = read(f"/proc/{p}/stat")
+            if ")" in s:
+                name, rest = s[s.index("(") + 1:s.rindex(")")], s[s.rindex(")") + 2:].split()
+                out[p, rest[19]] = (name.split(":")[0].split("/")[0], (int(rest[11]) + int(rest[12])) / HZ)
+    return out
+
+
+def interrupts():
+    out, lines = {}, read("/proc/interrupts").split("\n")
+    cpus = len(lines[0].split())
+    for l in lines[1:]:
+        f = l.split()
+        if len(f) > 1 and f[1].isdigit():
+            n = [int(x) for x in f[1:cpus + 1] if x.isdigit()]
+            rest = f[len(n) + 1:]
+            out[f[0]] = (" ".join(rest[-1:] if f[0][:-1].isdigit() else rest) or f[0], sum(n))
+    return out
+
+
+def grown(old, new):
+    total = collections.Counter()
+    for k, (name, n) in new.items():
+        d = n - (old[k][1] if k in old else 0)
+        if d > 0:
+            total[name] += d
+    return total
+
+
+def look():
+    cpu = [int(x) for x in read("/proc/stat").split("\n")[0].split()[1:9]]
+    deep = [number(p[len(ROOT):]) or 0 for p in glob.glob(ROOT + "/sys/devices/system/cpu/cpu[0-9]*/cpuidle/state1/time")]
+    return {"clock": time.monotonic(), "cpu": cpu, "deep": deep, "programs": programs(), "interrupts": interrupts()}
+
+
+def log():
+    os.makedirs(DIR, mode=0o700, exist_ok=True)
+    bat = next((os.path.dirname(t[len(ROOT):]) for t in glob.glob(ROOT + "/sys/class/power_supply/*/type")
+                if read(t[len(ROOT):]) == "Battery"), None)
+    if not bat:
+        sys.exit("no battery found")
+    panel, frozen = first("/sys/class/drm/card*-DSI-*/enabled"), None
+    old, turns = look(), int(os.environ.get("NOTE9_TURNS", 0))
+    while True:
+        time.sleep(EVERY)
+        new = look()
+        span = new["clock"] - old["clock"]
+        cpu = [b - a for a, b in zip(old["cpu"], new["cpu"])]
+        frozen = first("/sys/fs/cgroup/lxc.payload.waydroid*/cgroup.events")
+        wifi = first("/sys/class/net/wl*/operstate")
+        line = {
+            "t": int(time.time()), "s": round(span, 1), "full": number(f"{bat}/capacity"),
+            "uah": number(f"{bat}/charge_now"), "ua": number(f"{bat}/current_avg"), "uv": number(f"{bat}/voltage_now"),
+            "temp": number(f"{bat}/temp"), "plug": int(any(read(p[len(ROOT):]) == "1" for p in glob.glob(ROOT + "/sys/class/power_supply/*/online"))),
+            "screen": int(read(panel) == "enabled"), "wifi": int(read(wifi) == "up"),
+            "android": "none" if not frozen else "asleep" if "frozen 1" in read(frozen) else "awake",
+            "busy": round(100 * (1 - (cpu[3] + cpu[4]) / max(1, sum(cpu))), 1),
+            "deep": round(100 * sum(b - a for a, b in zip(old["deep"], new["deep"])) / 1e6 / span / max(1, len(new["deep"])), 1),
+            "by": {k: round(v, 2) for k, v in grown(old["programs"], new["programs"]).most_common(TOP)},
+            "irq": {k: round(v / span, 1) for k, v in grown(old["interrupts"], new["interrupts"]).most_common(TOP)},
+        }
+        # one file a day, so that old ones go by themselves
+        with open(f"{DIR}/{time.strftime('%Y-%m-%d')}.jsonl", "a") as f:
+            f.write(json.dumps(line) + "\n")
+        for p in sorted(glob.glob(f"{DIR}/*.jsonl"))[:-DAYS]:
+            os.remove(p)
+        old = new
+        turns -= 1
+        if turns == 0:
+            return
+
+
+def load():
+    for p in sorted(glob.glob(f"{DIR}/*.jsonl")):
+        for l in open(p):
+            try:
+                yield json.loads(l)
+            except ValueError:
+                pass		# (the phone went off while writing)
+
+
+def report():
+    rows = list(load())
+    if not rows:
+        sys.exit("Nothing noted yet.")
+    clock = lambda t: time.strftime("%d %b %H:%M", time.localtime(t))
+    print(f"Noted from {clock(rows[0]['t'])} to {clock(rows[-1]['t'])}, {sum(r['s'] for r in rows) / 3600:.1f} hours in all.")
+    # a minute counts only if the screen and the cable were the same before it:
+    # otherwise it is part one thing and part the other
+    kinds, before = collections.defaultdict(list), None
+    for r in rows:
+        if before and (before["screen"], before["plug"]) == (r["screen"], r["plug"]) and r["t"] - before["t"] < 3 * r["s"]:
+            kinds["plugged in" if r["plug"] else "screen on" if r["screen"] else "screen off"].append((before, r))
+        before = r
+    for kind in ("screen off", "screen on"):
+        pairs = kinds[kind]
+        hours = sum(r["s"] for _, r in pairs) / 3600
+        if hours < 1 / 6:
+            print(f"\nBattery, {kind}: only {hours * 60:.0f} minutes so far, too little to say.")
+            continue
+        used = sum(a["uah"] - b["uah"] for a, b in pairs if a["uah"] is not None and b["uah"] is not None) / 1000
+        mean = lambda k: sum((r[k] or 0) * r["s"] for _, r in pairs) / (hours * 3600)
+        full = max((r["uah"] for r in rows if r["uah"]), default=0) / 1000
+        rate = used / hours
+        print(f"\nBattery, {kind}: {hours:.1f} hours")
+        print(f"  used     {used:.0f} mAh, {rate:.0f} mA on average (the gauge says {abs(mean('ua')) / 1000:.0f})")
+        if rate > 0 and full:
+            print(f"  that is  {100 * rate / full:.1f} % an hour, {full / rate:.0f} hours from full to empty")
+        print(f"  CPU      {mean('busy'):.1f} % busy, {mean('deep'):.0f} % of the time in its deepest rest")
+        print(f"  Android  awake {100 * sum(r['s'] for _, r in pairs if r['android'] == 'awake') / 3600 / hours:.0f} % of the time")
+        by, irq = collections.Counter(), collections.Counter()
+        for _, r in pairs:
+            by.update(r["by"])
+            irq.update({k: v * r["s"] for k, v in r["irq"].items()})
+        print("  busiest programs     " + ", ".join(f"{k} {v / hours:.0f} s/h" for k, v in by.most_common(6)))
+        print("  most woken by        " + ", ".join(f"{k} {v / 3600 / hours:.0f}/s" for k, v in irq.most_common(6)))
+    if kinds["plugged in"]:
+        print(f"\nPlugged in: {sum(r['s'] for _, r in kinds['plugged in']) / 3600:.1f} hours (not counted above).")
+
+
+if __name__ == "__main__":
+    {"log": log, "report": report}.get(" ".join(sys.argv[1:]), lambda: sys.exit(__doc__))()
