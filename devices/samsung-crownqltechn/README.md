@@ -18,6 +18,7 @@ daily driver yet.
 | Boot | Works | Samsung's bootloader, then U-Boot, then the kernel |
 | Display | Works | S6E3HA8, 1440x2960 |
 | Touchscreen | Works | the `s6sy761` driver |
+| Memory | Works | All 6 GB (U-Boot only passed on the S9's 4). The 8 GB model would also show 6 for now |
 | GPU | Seems to work | Smooth, but acceleration was never properly checked |
 | Vibration | Works | All patterns feel the same |
 | Wi-Fi | Works | BCM4361. Wi-Fi Direct is turned off, see below |

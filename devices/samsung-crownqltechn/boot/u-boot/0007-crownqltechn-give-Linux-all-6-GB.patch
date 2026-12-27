@@ -1,0 +1,29 @@
+Tell Linux about all of the Galaxy Note9's 6 GB.
+
+U-Boot's device tree has the Galaxy S9's 4 GB (0x80000000 + 0xfe1bffff), and
+that is all Linux got. These two banks are the ones Samsung's own bootloader
+gives its recovery on the SM-N9600 (6 GB, 128 GB storage).
+
+Only what is handed to Linux changes: U-Boot itself keeps to the first 4 GB
+(gd->ram_size, from the device tree), so it still moves itself to the same
+place as before.
+
+--- a/arch/arm/mach-snapdragon/init_sdm845.c
++++ b/arch/arm/mach-snapdragon/init_sdm845.c
+@@ -19,6 +19,16 @@ int dram_init(void)
+ 	return fdtdec_setup_mem_size_base();
+ }
+ 
++int dram_init_banksize(void)
++{
++	gd->bd->bi_dram[0].start = 0x80000000UL;
++	gd->bd->bi_dram[0].size = 0xc0000000UL;
++	gd->bd->bi_dram[1].start = 0x140000000UL;
++	gd->bd->bi_dram[1].size = 0xbd5c0000UL;
++
++	return 0;
++}
++
+ void reset_cpu(void)
+ {
+ 	psci_system_reset();
