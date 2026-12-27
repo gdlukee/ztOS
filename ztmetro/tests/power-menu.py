@@ -1,6 +1,8 @@
 """Runs inside power-menu.sh's box."""
-import glob, os, shutil, subprocess, sys, time
+import glob, os, select, shutil, socket, subprocess, sys, time
 OUT = "/tmp/out"
+os.makedirs("/tmp/run", exist_ok=True)
+ear = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM); ear.bind("/tmp/run/ztos-sounds.sock")
 log = open(f"{OUT}/log", "wb")
 p = subprocess.Popen([f"{OUT}/ztmetro"], stdout=log, stderr=log)
 bad = 0
@@ -60,12 +62,43 @@ def black(path):
 
 for f in glob.glob("/tmp/ztrec/*"):
     os.remove(f)
-tell("record 1500"); tell("powerkey down"); time.sleep(.15); n = len(glob.glob("/tmp/ztrec/*")); tell("powerkey up"); time.sleep(1)
-shots = sorted(glob.glob("/tmp/ztrec/*.ppm"))
-check("let go: the picture is black before the screen is off", bool(shots) and black(shots[-1]) and screen() == "off")
-key(150); time.sleep(.2); tell("record 1500"); time.sleep(.8); shots = sorted(glob.glob("/tmp/ztrec/*.ppm"))
-check("and is back when it wakes", bool(shots) and not black(shots[-1]) and screen() == "on")
-key(60); time.sleep(.01); key(60); time.sleep(.9); check("two quick presses: off and on again", screen() == "on")
+LOCK = 3
+
+
+def heard(within):
+    """seconds until the lock sound, or None"""
+    start = time.time()
+    while (left := start + within - time.time()) > 0:
+        if select.select([ear], [], [], left)[0] and ear.recv(9)[0] == LOCK:
+            return time.time() - start
+
+
+def last():
+    shots = sorted(glob.glob("/tmp/ztrec/*.ppm"))
+    return shots[-1] if shots else None
+
+
+def android():
+    return open(f"{OUT}/android").read().split()  # each time the helper was asked
+
+
+open(f"{OUT}/slow", "w").write("1.5")
+offs = text().count("screen off"); told = len(android()) if os.path.exists(f"{OUT}/android") else 0
+tell("record 1500"); tell("powerkey down"); time.sleep(.15)
+while select.select([ear], [], [], 0)[0]:
+    ear.recv(9)
+tell("powerkey up"); t = heard(1.2)
+check(f"let go: the lock is heard at once ({t and round(t, 2)} s), Android still busy", t is not None and t < .2 and text().count("screen off") == offs)
+time.sleep(.3); check("and the picture is black by then", bool(last()) and black(last()) and text().count("screen off") == offs)
+time.sleep(2.4); check("the display follows once Android sleeps", text().count("screen off") == offs + 1 and android()[told:].count("screen-off") == 1)
+check("the lock was heard only once", heard(.1) is None)
+key(150); time.sleep(.3); tell("record 1500"); time.sleep(.8)
+check("the picture is back when it wakes", bool(last()) and not black(last()) and screen() == "on")
+offs = text().count("screen off"); told = len(android()); key(100); time.sleep(.4); tell("tap 180 192"); key(100); time.sleep(.2); tell("record 2000"); time.sleep(2.2)
+check("pressed again while Android goes to sleep: on at once, and it stays on", text().count("screen off") == offs and "woken before it was off" in text() and not black(last()))
+check("and Android is told so", "sync" in android()[told:])
+os.remove(f"{OUT}/slow")
+key(150); time.sleep(.8); check("after that it goes off as ever", screen() == "off"); key(150); time.sleep(.8)
 menus = lambda: text().count("power key: held")
 key(150); time.sleep(.8); check("a short press turns the screen off", screen() == "off" and menus() == 0)
 key(150); time.sleep(.8); check("a short press turns it on, and it stays on", screen() == "on" and menus() == 0)
@@ -93,6 +126,7 @@ key(1000); time.sleep(.6); key(150); time.sleep(.8); check("a short press with t
 key(150); time.sleep(.8); tell(f"tap {W} {rows[0]}"); time.sleep(.5); check("and the menu does not come back", asked()[n:] == [] and screen() == "on")
 key(150); time.sleep(.8); m = menus(); key(1000); time.sleep(.6); check("held from a dark screen: the menu too", menus() == m + 1 and screen() == "on")
 tell("dialog_close"); time.sleep(.4); tell("powerkey up"); time.sleep(.5); check("a release without a press does nothing", screen() == "on")
+tell("screen off"); time.sleep(.8); check("off by itself (the idle way) works too", screen() == "off"); tell("screen on"); time.sleep(.8)
 picture("other", lambda: tell("dialog hello|a dialog of an app|ok|dismiss|"))
 check("still running", p.poll() is None)
 p.terminate()

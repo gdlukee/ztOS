@@ -984,8 +984,11 @@ struct zt_server {
 	/* the power key: a press is told from a hold (which opens the power menu) */
 	bool power_down, power_long, power_woke;
 	struct wl_event_source *power_timer;
-	bool going_dark;		/* black frames, until the display itself is off */
-	struct wl_event_source *dark_timer;
+	/* on its way off: black frames and no touches while Android goes to
+	 * sleep, and then the display itself (screen_sleep) */
+	bool going_dark, dark_shown, dark_asleep;
+	int dark_fd;			/* the sleep helper's answer; only while going_dark, else -1 */
+	struct wl_event_source *dark_timer, *dark_source;
 	struct zt_layer dialog_layer;
 	/* colour temperature: every pixel multiplied by this */
 	int tone_k;			/* Kelvin; 6500 is no change */
@@ -15480,7 +15483,13 @@ static void tone_rgb(int kelvin, float rgb[3]) {
 
 /* Switch the display itself off or on. Off, nothing is drawn and no frames
  * are scheduled; the power key brings it back. */
+static void dark_cancel(struct zt_server *server);
+
 static void screen_set(struct zt_server *server, bool on) {
+	if (on && server->going_dark) {
+		dark_cancel(server);	/* not off yet: it stays on after all */
+		return;
+	}
 	if (!on) {
 		server->dm_hidden = 1;	/* the DotMatrix home boots again when it is next seen */
 		server->prox_blank = false;	/* dark already, or about to be: a proper off now */
@@ -15498,7 +15507,7 @@ static void screen_set(struct zt_server *server, bool on) {
 	bool demoloop = demoloop_active();
 	/* Freeze completes before the display-off transition can let zrn-sleepd
 	 * enter SoC sleep. The configured keep_awake list is honored by the helper. */
-	if (!on && !demoloop) {
+	if (!on && !demoloop && !server->dark_asleep) {
 		/* system() must reap this child to confirm completion. Other launch
 		 * children normally auto-reap through the ignored SIGCHLD action. */
 		waydroid_power_request("screen-off");
@@ -15553,7 +15562,9 @@ static void screen_set(struct zt_server *server, bool on) {
 	if (!on) {
 		/* locked as it goes dark (lock() itself runs as it comes back on,
 		 * and waking is silent) */
-		ui_sound(server, UIS_LOCK);
+		if (!server->dark_asleep) {	/* (else it was heard as the picture went) */
+			ui_sound(server, UIS_LOCK);
+		}
 		perf_tell("screen off\n");
 		pin_file_pages();	/* (what Start and its libraries use, kept through the idle) */
 		if (server->wifi_suspend && wifi_up()) {
@@ -15576,6 +15587,137 @@ static void screen_set(struct zt_server *server, bool on) {
 		lock(server);
 		damage(server);
 	}
+}
+
+/* ---- going dark ------------------------------------------------------------ */
+
+/* Android must be asleep before the display may go off (screen_set), which
+ * takes it a second or more. Nothing waits for that here: the picture goes
+ * black and the lock is heard at once, the helper runs beside the shell, and
+ * the display follows when it has answered. Until then the phone can be woken
+ * as if nothing had happened. */
+#define DARK_MS		50	/* (three frames, for a black one to be on the glass) */
+#define DARK_LATEST_MS	20000	/* no answer: off without it */
+
+static void touch_end(struct zt_server *server, int32_t id, uint32_t time, bool cancelled);
+
+static void dark_reset(struct zt_server *server) {
+	if (server->dark_source) {
+		wl_event_source_remove(server->dark_source);
+		server->dark_source = NULL;
+	}
+	if (server->dark_fd >= 0) {
+		close(server->dark_fd);
+		server->dark_fd = -1;
+	}
+	wl_event_source_timer_update(server->dark_timer, 0);
+	server->going_dark = server->dark_shown = server->dark_asleep = false;
+	damage(server);
+}
+
+/* off, once the black is on the glass and Android sleeps */
+static void dark_step(struct zt_server *server) {
+	if (server->going_dark && server->dark_shown && server->dark_asleep) {
+		screen_set(server, false);
+		dark_reset(server);
+	}
+}
+
+static int dark_fired(void *data) {
+	struct zt_server *server = data;
+	if (!server->going_dark) {
+		return 0;
+	}
+	if (server->dark_shown) {
+		wlr_log(WLR_ERROR, "Waydroid did not answer: the screen goes off without it");
+		server->dark_asleep = true;
+	} else {
+		server->dark_shown = true;
+		wl_event_source_timer_update(server->dark_timer, DARK_LATEST_MS);
+	}
+	dark_step(server);
+	return 0;
+}
+
+static int dark_answered(int fd, uint32_t mask, void *data) {
+	struct zt_server *server = data;
+	char answer[16] = "";
+	if (read(fd, answer, sizeof(answer) - 1) < 0) {
+		answer[0] = 0;
+	}
+	if (answer[0] == '0') {
+		wlr_log(WLR_INFO, "Waydroid screen-off policy completed");
+	} else {
+		wlr_log(WLR_ERROR, "Waydroid did not confirm screen-off freeze");
+	}
+	wl_event_source_remove(server->dark_source);
+	server->dark_source = NULL;
+	close(server->dark_fd);
+	server->dark_fd = -1;
+	server->dark_asleep = true;
+	dark_step(server);
+	return 0;
+}
+
+static void screen_sleep(struct zt_server *server) {
+	if (server->going_dark) {
+		return;
+	}
+	if (!server->output || !server->screen_on || g_nested || server->prox_blank) {
+		screen_set(server, false);	/* nothing is lit: no picture to hide */
+		return;
+	}
+	if (server->auth_active) auth_finish(server);
+	for (int i = 0; i < MAX_TOUCH; i++) {
+		if (server->touches[i].used) {
+			touch_end(server, server->touches[i].id, now_ms(), true);
+		}
+	}
+	server->going_dark = true;
+	server->dark_shown = server->dark_asleep = false;
+	ui_sound(server, UIS_LOCK);
+	damage(server);
+	wl_event_source_timer_update(server->dark_timer, DARK_MS);
+	int fds[2];
+	if (demoloop_active()) {
+		server->dark_asleep = true;	/* (Android stays as it is) */
+		return;
+	}
+	waydroid_power_request("screen-off");
+	if (pipe2(fds, O_CLOEXEC) != 0) {
+		server->dark_asleep = true;
+		return;
+	}
+	pid_t pid = vfork();	/* (not fork: see launch_core) */
+	if (pid == 0) {
+		setsid();
+		signal(SIGCHLD, SIG_DFL);
+		int null = open("/dev/null", O_RDWR);
+		dup2(null, 0);
+		dup2(null, 2);
+		dup2(fds[1], 1);
+		close_inherited();
+		execlp("/bin/sh", "sh", "-c", "ztos-waydroid-power screen-off > /dev/null; echo $?", (char *)NULL);
+		_exit(127);
+	}
+	close(fds[1]);
+	server->dark_fd = fds[0];	/* (ends, too, if it could not start) */
+	server->dark_source = wl_event_loop_add_fd(server->loop, fds[0], WL_EVENT_READABLE, dark_answered, server);
+}
+
+/* Woken before the display was off: the lock screen, as after any wake. */
+static void dark_cancel(struct zt_server *server) {
+	dark_reset(server);
+	wlr_log(WLR_INFO, "screen: woken before it was off");
+	const char *id = server->shown ? server->shown->xdg_toplevel->app_id : NULL;
+	bool locking = server->locked || (server->lock_enabled && server->width);
+	waydroid_power_request(waydroid_window(id) && !locking ? "active" : "idle");
+	run_detached("ztos-waydroid-power", "sync", NULL, NULL);
+	server->idle_armed_ms = 0;
+	draw_status(server);
+	shade_set_open(server, false);
+	lock(server);
+	damage(server);
 }
 
 /* ---- proximity in a call --------------------------------------------------- */
@@ -15622,6 +15764,9 @@ static void prox_blank_set(struct zt_server *server, bool blank) {
 }
 
 static bool prox_touch_blocked(struct zt_server *server) {
+	if (server->going_dark) {
+		return true;
+	}
 	if (server->prox_blank) {
 		return true;
 	}
@@ -15724,7 +15869,7 @@ static int idle_fired(void *data) {
 			wl_event_source_timer_update(server->idle_timer, 15000);
 			return 0;
 		}
-		screen_set(server, false);
+		screen_sleep(server);
 	}
 	return 0;
 }
@@ -19403,7 +19548,7 @@ static void ctl_command(struct zt_server *server, char *line) {
 			call_app_set(server, app, on != 0);
 		}
 	} else if (strncmp(line, "screen off", 10) == 0) {
-		screen_set(server, false);
+		screen_sleep(server);
 	} else if (strncmp(line, "screen on", 9) == 0) {
 		screen_set(server, true);
 		activity(server);
@@ -19715,31 +19860,14 @@ static int power_held_fired(void *data) {
 	return 0;
 }
 
-/* Android is put to sleep before the display may go off, and the display takes
- * its time as well: half a second in which nothing seemed to happen. So the
- * picture goes black first, and the rest follows in the dark, as it was. */
-#define DARK_MS	50	/* (three frames, for one to be on the glass) */
-
-static int dark_fired(void *data) {
-	struct zt_server *server = data;
-	if (server->going_dark) {
-		wl_event_source_timer_update(server->dark_timer, 0);
-		screen_set(server, false);
-		server->going_dark = false;
-		damage(server);		/* (if the display would not go off) */
-	}
-	return 0;
-}
-
 /* Off: the press wakes the screen. On: letting go turns it off, unless the
  * key was held long enough to open the power menu. (Held for 5 seconds,
  * logind powers off whatever the shell does: the way out if this hangs.) */
 static void power_key(struct zt_server *server, bool pressed) {
 	if (pressed) {
-		dark_fired(server);	/* (quicker than the last press's own off) */
 		server->power_down = true;
 		server->power_long = false;
-		server->power_woke = !server->screen_on;
+		server->power_woke = !server->screen_on || server->going_dark;
 		wl_event_source_timer_update(server->power_timer, POWER_HOLD_MS);
 		if (server->power_woke) {
 			power_unblank(server);
@@ -19756,18 +19884,11 @@ static void power_key(struct zt_server *server, bool pressed) {
 	if (server->power_long || server->power_woke) {
 		return;
 	}
-	bool blank = server->prox_blank;
-	power_unblank(server);
 	if (server->dialog_power) {
 		dialog_close(server);
 	}
-	if (blank || !server->screen_on) {
-		screen_set(server, false);	/* nothing is lit: no picture to hide */
-		return;
-	}
-	server->going_dark = true;
-	damage(server);
-	wl_event_source_timer_update(server->dark_timer, DARK_MS);
+	screen_sleep(server);	/* (blank at the ear: off properly, at once) */
+	power_unblank(server);
 }
 
 static void keyboard_handle_key(struct wl_listener *listener, void *data) {
@@ -19806,7 +19927,7 @@ static void keyboard_handle_key(struct wl_listener *listener, void *data) {
 		}
 	}
 	int nav = hwkey_nav(event->keycode);
-	if (nav == NAV_START && !server->screen_on &&
+	if (nav == NAV_START && (!server->screen_on || server->going_dark) &&
 	    event->state == WL_KEYBOARD_KEY_STATE_PRESSED) {
 		/* home wakes the screen, as the power key does */
 		screen_set(server, true);
@@ -19814,7 +19935,7 @@ static void keyboard_handle_key(struct wl_listener *listener, void *data) {
 		server->hwkey_held = -1;	/* its release is not a Start press */
 		return;
 	}
-	if (!server->screen_on) {
+	if (!server->screen_on || server->going_dark) {
 		return;
 	}
 	activity(server);
@@ -25143,6 +25264,7 @@ int main(int argc, char *argv[]) {
 	server.long_press_timer = wl_event_loop_add_timer(server.loop, long_press_fired, &server);
 	server.hwkey_timer = wl_event_loop_add_timer(server.loop, hwkey_held_fired, &server);
 	server.power_timer = wl_event_loop_add_timer(server.loop, power_held_fired, &server);
+	server.dark_fd = -1;
 	server.dark_timer = wl_event_loop_add_timer(server.loop, dark_fired, &server);
 	server.press_timer = wl_event_loop_add_timer(server.loop, press_fired, &server);
 	server.key_repeat_timer = wl_event_loop_add_timer(server.loop, key_repeat_fired, &server);
