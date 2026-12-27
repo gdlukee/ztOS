@@ -1,0 +1,17 @@
+# Closing the USB serial port waits up to 15 s for the computer to read what
+# was written to it (GS_CLOSE_TIMEOUT). With the cable in and nobody reading,
+# that is every shutdown, and it is systemd itself that waits: nothing else
+# stops meanwhile. So the phone leaves USB first (units stop in the reverse
+# of After=), and there is nobody left to wait for.
+[Unit]
+Description=Leave USB before its serial console is closed
+After=serial-getty@ttyGS0.service zboot-usb-gadget.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/true
+ExecStop=/usr/local/sbin/ztos-usb-release
+
+[Install]
+WantedBy=multi-user.target
