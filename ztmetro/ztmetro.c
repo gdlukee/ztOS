@@ -1128,6 +1128,15 @@ struct zt_server {
 	double hyper_scroll, hyper_scroll0, hyper_content_h;
 	char (*hyper_files)[256];	/* names under the home folders, read when it opens */
 	int n_hyper_files;
+	/* screenshots and recording (see "taking the screen") */
+	bool shot_want, vol_down;
+	int shot_level;			/* the volume before volume down, to put back */
+	uint32_t vol_down_ms;
+	struct wl_event_source *shot_timer, *rec_timer;
+	pid_t rec_pid;
+	int rec_fd;			/* the recorder's pidfd; only while rec_pid */
+	struct wl_event_source *rec_source;
+	char rec_path[300];
 	uint32_t record_until;		/* "record MS": frames saved to /tmp/ztrec until then */
 	uint32_t ftrace_until;		/* "frametrace MS": frame times to /tmp/zt-frametrace.log */
 	FILE *ftrace;
@@ -1321,6 +1330,8 @@ static void draw_dialog(struct zt_server *);
 static void ftrace_mark(struct zt_server *server, const char *what, double ms);
 static double ftrace_clock(void);
 static void run_detached(const char *, const char *, const char *, const char *);
+static void shot_take(struct zt_server *server, uint32_t after);
+static void rec_stop(struct zt_server *server);
 static void pc_status_refresh(struct zt_server *server);
 static void pc_pad_close(struct zt_server *server);
 static void pc_render(struct zt_server *server);
@@ -2755,6 +2766,10 @@ static void tone_rgb(int k, float rgb[3]);
  * and a full-screen multiply drawn last, without the two extra screens of
  * pixels: on the J5's Adreno 306 each costs about 3 ms of a 16.7 ms frame. */
 static void frame_tint(struct zt_server *server) {
+	if (server->shot_want) {	/* a picture of the screen: not of its night light */
+		server->tint[0] = server->tint[1] = server->tint[2] = 1.0f;
+		return;
+	}
 	float k = server->going_dark ? 0.0f : 1.0f - backlight_darkening(server->shade_brightness);
 	float rgb[3] = { 1.0f, 1.0f, 1.0f };
 	if (server->tone_k > 0 && server->tone_k < 6450) {
@@ -3807,6 +3822,12 @@ static void draw_icon_vector(cairo_t *cr, const char *name, double cx, double cy
 			cairo_line_to(cr, cos(a) * u * 0.82, sin(a) * u * 0.82);
 		}
 		cairo_stroke(cr);
+	} else if (strcmp(name, "record") == 0) {
+		cairo_set_line_width(cr, fmax(1.3, s * 0.08));
+		cairo_arc(cr, 0, 0, u * 0.8, 0, 2 * M_PI);
+		cairo_stroke(cr);
+		cairo_arc(cr, 0, 0, u * 0.4, 0, 2 * M_PI);
+		cairo_fill(cr);
 	} else if (strcmp(name, "rotation") == 0) {
 		/* an arrow going round, with a padlock inside it */
 		cairo_set_line_width(cr, fmax(1.3, s * 0.09));
@@ -4238,14 +4259,15 @@ static char *trim(char *s) {
  * actions puts one in each of the eight places; `quick` in the config). */
 enum quick {
 	Q_WIFI, Q_DATA, Q_BLUETOOTH, Q_AIRPLANE, Q_ROTATION, Q_FLASHLIGHT, Q_LOCATION,
-	Q_BRIGHTNESS, Q_SETTINGS, Q_VIBRATE, Q_NONE, Q_COUNT,
+	Q_BRIGHTNESS, Q_SETTINGS, Q_VIBRATE, Q_SCREENSHOT, Q_RECORD, Q_NONE, Q_COUNT,
 };
 static const struct { const char *id, *icon, *label; } QUICK[Q_COUNT] = {
 	{ "wifi", "wifi", "WI-FI" }, { "data", "", "MOBILE DATA" },
 	{ "bluetooth", "bluetooth", "BLUETOOTH" }, { "airplane", "airplane", "AIRPLANE MODE" },
 	{ "rotation", "rotation", "ROTATION LOCK" }, { "flashlight", "flashlight", "FLASHLIGHT" },
 	{ "location", "location", "LOCATION" }, { "brightness", "brightness", "BRIGHTNESS" },
-	{ "settings", "gear", "ALL SETTINGS" }, { "vibrate", "", "VIBRATION" }, { "none", "", "" },
+	{ "settings", "gear", "ALL SETTINGS" }, { "vibrate", "", "VIBRATION" },
+	{ "screenshot", "camera", "SCREENSHOT" }, { "record", "record", "RECORD SCREEN" }, { "none", "", "" },
 };
 static const int QUICK_DEFAULT[8] = {
 	Q_WIFI, Q_DATA, Q_BLUETOOTH, Q_AIRPLANE, Q_ROTATION, Q_FLASHLIGHT, Q_BRIGHTNESS, Q_SETTINGS,
@@ -9134,7 +9156,7 @@ static void shade_tile_draw(struct zt_server *server, cairo_t *cr, int i, double
 	bool on = q == Q_WIFI ? server->shade_wifi : q == Q_AIRPLANE ? server->shade_airplane :
 		q == Q_DATA ? server->cell_data_on : q == Q_VIBRATE ? server->haptics_enabled :
 		q == Q_FLASHLIGHT ? server->shade_torch : q == Q_BLUETOOTH ? server->shade_bt :
-		q == Q_ROTATION ? server->rotation_lock : q == Q_BRIGHTNESS;
+		q == Q_ROTATION ? server->rotation_lock : q == Q_RECORD ? server->rec_pid > 0 : q == Q_BRIGHTNESS;
 	bool desk_q = server->desk_avail && q == Q_FLASHLIGHT;	/* the flashlight's place: Desktop Mode */
 	if (desk_q) {
 		missing = false;
@@ -9345,7 +9367,7 @@ static uint64_t shade_tile_sig(struct zt_server *server, int i, double w, double
 	bool on = q == Q_WIFI ? server->shade_wifi : q == Q_AIRPLANE ? server->shade_airplane :
 		q == Q_DATA ? server->cell_data_on : q == Q_VIBRATE ? server->haptics_enabled :
 		q == Q_FLASHLIGHT ? server->shade_torch : q == Q_BLUETOOTH ? server->shade_bt :
-		q == Q_ROTATION ? server->rotation_lock : q == Q_BRIGHTNESS;
+		q == Q_ROTATION ? server->rotation_lock : q == Q_RECORD ? server->rec_pid > 0 : q == Q_BRIGHTNESS;
 	uint64_t s = (uint64_t)q;
 	if (q == Q_FLASHLIGHT && server->desk_avail) {
 		s = s * 31 + 2 + (uint64_t)server->desk_mode;	/* Desktop Mode's tile */
@@ -12655,6 +12677,15 @@ static void run_detached(const char *program, const char *a1, const char *a2, co
 	}
 }
 
+/* GNOME's and other GTK apps go by a setting of their own: the shell's theme */
+static void theme_tell_apps(struct zt_server *server) {
+	run_detached("/bin/sh", "-c", server->theme == THEME_LIGHT ?
+		"gsettings set org.gnome.desktop.interface color-scheme default; "
+		"gsettings set org.gnome.desktop.interface gtk-theme Adwaita" :
+		"gsettings set org.gnome.desktop.interface color-scheme prefer-dark; "
+		"gsettings set org.gnome.desktop.interface gtk-theme Adwaita-dark", NULL);
+}
+
 static void modem_tell(const char *line) {
 	int fd = open("/run/ztoscorenetworking.ctl", O_WRONLY | O_NONBLOCK | O_CLOEXEC);
 	if (fd >= 0) {
@@ -12751,6 +12782,19 @@ static void shade_activate(struct zt_server *server, int index) {
 		wlr_log(WLR_INFO, "rotation lock %s", server->rotation_lock ? "on" : "off");
 		draw_shade(server);
 		damage(server);
+		break;
+	case 100 + Q_SCREENSHOT:
+		shade_set_open(server, false);
+		shot_take(server, 700);		/* (once the panel has gone) */
+		break;
+	case 100 + Q_RECORD:
+		hap(server, HAP_TAP, HG_SYSTEM);
+		if (server->rec_pid > 0) {
+			rec_stop(server);
+		} else {
+			shade_set_open(server, false);
+			wl_event_source_timer_update(server->rec_timer, 700);
+		}
 		break;
 	case 100 + Q_LOCATION:
 	case 100 + Q_NONE:
@@ -15450,6 +15494,252 @@ static void volume_step(struct zt_server *server, int by) {
     }
 }
 
+/* ---- taking the screen ------------------------------------------------------ */
+
+/* Volume down and power together, or the quick action: the next frame is read
+ * back whole and written to ~/Pictures/Screenshots by a thread of its own (a
+ * PNG of this size takes a second). Recording is wf-recorder's, with no sound:
+ * started and stopped by the quick action, and stopped as the screen goes off. */
+#define SHOT_CHORD_MS	1000	/* the second key may come this much later */
+
+struct shot {
+	uint8_t *pixels;
+	int w, h, orient;
+	char path[300];
+	int fd;
+};
+
+/* ~/DIR/NAME_date_time.EXT, its folder made */
+static bool taken_path(char *path, size_t size, const char *dir, const char *name, const char *ext) {
+	const char *home = getenv("HOME");
+	if (!home) return false;
+	char folder[200], when[40];
+	snprintf(folder, sizeof(folder), "%s/%s", home, dir);
+	for (char *c = folder + strlen(home) + 1; ; c++) {
+		if (*c == '/' || !*c) {
+			char was = *c;
+			*c = 0;
+			if (mkdir(folder, 0755) != 0 && errno != EEXIST) return false;
+			*c = was;
+			if (!was) break;
+		}
+	}
+	time_t t = time(NULL);
+	struct tm tm;
+	strftime(when, sizeof(when), "%Y-%m-%d_%H-%M-%S", localtime_r(&t, &tm));
+	snprintf(path, size, "%s/%s_%s.%s", folder, name, when, ext);
+	for (int i = 2; access(path, F_OK) == 0 && i < 100; i++) {
+		snprintf(path, size, "%s/%s_%s_%d.%s", folder, name, when, i, ext);
+	}
+	return true;
+}
+
+static void *shot_write(void *data) {
+	struct shot *shot = data;
+	int w = shot->w, h = shot->h;
+	uint32_t *px = (uint32_t *)shot->pixels;
+	for (size_t i = 0; i < (size_t)w * h; i++) {	/* RGBA bytes to cairo's xRGB */
+		uint8_t *b = (uint8_t *)&px[i];
+		px[i] = 0xff000000u | (uint32_t)b[0] << 16 | (uint32_t)b[1] << 8 | b[2];
+	}
+	cairo_surface_t *in = cairo_image_surface_create_for_data(shot->pixels, CAIRO_FORMAT_RGB24, w, h, w * 4);
+	cairo_surface_t *out = in;
+	if (shot->orient) {	/* held sideways: saved the way it was seen */
+		out = cairo_image_surface_create(CAIRO_FORMAT_RGB24, h, w);
+		cairo_t *cr = cairo_create(out);
+		if (shot->orient == 90) {
+			cairo_translate(cr, 0, w);
+			cairo_rotate(cr, -M_PI / 2);
+		} else {
+			cairo_translate(cr, h, 0);
+			cairo_rotate(cr, M_PI / 2);
+		}
+		cairo_set_source_surface(cr, in, 0, 0);
+		cairo_paint(cr);
+		cairo_destroy(cr);
+	}
+	char tmp[310];
+	snprintf(tmp, sizeof(tmp), "%s.part", shot->path);
+	uint64_t said = cairo_surface_write_to_png(out, tmp) == CAIRO_STATUS_SUCCESS &&
+		rename(tmp, shot->path) == 0 ? 1 : 2;
+	if (said == 2) unlink(tmp);
+	if (out != in) cairo_surface_destroy(out);
+	cairo_surface_destroy(in);
+	free(shot->pixels);
+	if (write(shot->fd, &said, sizeof(said)) < 0) {}
+	free(shot);
+	return NULL;
+}
+
+static int shot_fd = -1;
+
+static int shot_written(int fd, uint32_t mask, void *data) {
+	uint64_t said = 0;
+	if (read(fd, &said, sizeof(said)) == sizeof(said)) {
+		wlr_log(WLR_INFO, "screenshot: %s", said == 1 ? "saved" : "NOT saved");
+		wd_toast(data, said == 1 ? "Screenshot saved in Pictures" : "The screenshot could not be saved");
+	}
+	return 0;
+}
+
+/* in render_frame(), with the whole frame drawn */
+static void shot_read(struct zt_server *server, int w, int h) {
+	server->shot_want = false;
+	damage(server);		/* (the night light back, if there is one) */
+	struct shot *shot = calloc(1, sizeof(*shot));
+	if (!shot) return;
+	shot->pixels = malloc((size_t)w * h * 4);
+	if (!shot->pixels || !taken_path(shot->path, sizeof(shot->path), "Pictures/Screenshots", "Screenshot", "png")) {
+		free(shot->pixels);
+		free(shot);
+		wlr_log(WLR_ERROR, "screenshot: no memory, or no Pictures folder");
+		return;
+	}
+	glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, shot->pixels);
+	shot->w = w;
+	shot->h = h;
+	shot->orient = server->orient;
+	if (shot_fd < 0) {
+		shot_fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+		wl_event_loop_add_fd(server->loop, shot_fd, WL_EVENT_READABLE, shot_written, server);
+	}
+	shot->fd = shot_fd;
+	pthread_t thread;
+	if (pthread_create(&thread, NULL, shot_write, shot) != 0) {
+		free(shot->pixels);
+		free(shot);
+		return;
+	}
+	pthread_detach(thread);
+}
+
+static int shot_due(void *data) {
+	struct zt_server *server = data;
+	if (server->screen_on && !server->going_dark && !server->auth_active) {
+		server->shot_want = true;	/* (never of a passcode being typed) */
+		damage(server);
+	}
+	return 0;
+}
+
+static void shot_take(struct zt_server *server, uint32_t after) {
+	hap(server, HAP_CLICK, HG_SYSTEM);
+	/* no banner in it: the last shot's, or the volume's */
+	anim_stop(server, &server->toast_y);
+	server->toast_y = 0.0f;
+	anim_stop(server, &server->volume_y);
+	server->volume_y = -(float)banner_h(server);
+	damage(server);
+	wl_event_source_timer_update(server->shot_timer, after);
+}
+
+/* The two keys: true if this one is the pair's second, and goes no further. */
+static bool shot_chord(struct zt_server *server, uint32_t keycode, bool pressed) {
+	if (keycode == KEY_VOLUMEDOWN) {
+		if (!pressed) {
+			server->vol_down = false;
+			return false;
+		}
+		if (server->power_down && !server->power_long && !server->power_woke) {
+			server->power_down = false;	/* its release does nothing now */
+			wl_event_source_timer_update(server->power_timer, 0);
+			shot_take(server, 60);
+			return true;
+		}
+		bool media = server->audio_known ? server->audio_active : server->media_playing;
+		server->shot_level = media ? server->volume : server->ring_volume;
+		server->vol_down = true;
+		server->vol_down_ms = now_ms();
+		return false;
+	}
+	if (keycode != KEY_POWER || !pressed || !server->vol_down || !server->screen_on || server->going_dark ||
+			now_ms() - server->vol_down_ms > SHOT_CHORD_MS) {
+		return false;
+	}
+	/* volume down came first, and has turned it down already: back up */
+	server->vol_down = false;
+	server->volume_repeat_by = 0;
+	wl_event_source_timer_update(server->volume_repeat_timer, 0);
+	wl_event_source_timer_update(server->volume_pip_timer, 0);
+	int level = server->shot_level;
+	if (server->volume_is_media) {
+		char percent[16];
+		server->volume = level;
+		snprintf(percent, sizeof(percent), "%d%%", level * 100 / VOLUME_MAX);
+		run_detached("wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", percent);
+	} else {
+		server->ring_volume = level;
+	}
+	config_keep(server->volume_is_media ? "media_volume" : "ring_volume",
+		(level * 100 + VOLUME_MAX - 1) / VOLUME_MAX);
+	shot_take(server, 60);
+	return true;
+}
+
+static int rec_ended(int fd, uint32_t mask, void *data) {
+	struct zt_server *server = data;
+	struct stat st;
+	bool saved = stat(server->rec_path, &st) == 0 && st.st_size > 0;
+	wl_event_source_remove(server->rec_source);
+	server->rec_source = NULL;
+	close(server->rec_fd);
+	server->rec_pid = 0;
+	wlr_log(WLR_INFO, "recording: %s", saved ? "saved" : "NOT saved");
+	wd_toast(server, saved ? "Recording saved in Videos" : "The screen could not be recorded");
+	if (server->shade_open) draw_shade(server);
+	damage(server);
+	return 0;
+}
+
+static void rec_stop(struct zt_server *server) {
+	wl_event_source_timer_update(server->rec_timer, 0);
+	if (server->rec_pid > 0) {
+		kill(server->rec_pid, SIGINT);	/* (it finishes the file, then ends) */
+	}
+}
+
+static int rec_due(void *data) {
+	struct zt_server *server = data;
+	if (server->rec_pid > 0 || !server->screen_on || server->going_dark || g_nested ||
+			!taken_path(server->rec_path, sizeof(server->rec_path), "Videos/Recordings", "Recording", "mp4")) {
+		return 0;
+	}
+	pid_t pid = vfork();	/* (not fork: see launch_core) */
+	if (pid == 0) {
+		setsid();
+		child_priority();
+		signal(SIGCHLD, SIG_DFL);
+		/* the shell waits for these on its event loop, blocked; the
+		 * recorder has to hear the one it is stopped with */
+		sigset_t none;
+		sigemptyset(&none);
+		sigprocmask(SIG_SETMASK, &none, NULL);
+		signal(SIGINT, SIG_DFL);
+		int null = open("/dev/null", O_RDWR);
+		dup2(null, 0);
+		dup2(null, 1);
+		dup2(null, 2);
+		close_inherited();
+		/* half the panel's width: no video encoder is up on this chip yet,
+		 * and the CPU keeps up with that. The file is marked full range, so
+		 * the picture has to be (blacks came out grey) */
+		execlp("wf-recorder", "wf-recorder", "-c", "libx264", "-p", "preset=ultrafast", "-p", "crf=26",
+			"-r", "30", "-x", "yuv420p", "-F", "scale=720:-2:in_range=pc:out_range=pc", "-f", server->rec_path, (char *)NULL);
+		_exit(127);
+	}
+	if (pid < 0) return 0;
+	server->rec_fd = (int)syscall(SYS_pidfd_open, pid, 0);
+	if (server->rec_fd < 0) {	/* ended already: it is not installed */
+		wd_toast(server, "The screen could not be recorded");
+		return 0;
+	}
+	fcntl(server->rec_fd, F_SETFD, FD_CLOEXEC);
+	server->rec_pid = pid;
+	server->rec_source = wl_event_loop_add_fd(server->loop, server->rec_fd, WL_EVENT_READABLE, rec_ended, server);
+	wlr_log(WLR_INFO, "recording: started");
+	return 0;
+}
+
 /* A held volume key steps on, as on a phone: after 400 ms, every 90 ms. */
 static int volume_repeat(void *data) {
     struct zt_server *server = data;
@@ -15667,6 +15957,7 @@ static void screen_sleep(struct zt_server *server) {
 		screen_set(server, false);	/* nothing is lit: no picture to hide */
 		return;
 	}
+	rec_stop(server);	/* (no more frames would come to it) */
 	if (server->auth_active) auth_finish(server);
 	for (int i = 0; i < MAX_TOUCH; i++) {
 		if (server->touches[i].used) {
@@ -19558,7 +19849,14 @@ static void ctl_command(struct zt_server *server, char *line) {
 			"reboot to recovery", "reboot_recovery",
 			"stop sensor hub in this boot", "stop_sensorhub");
 	} else if (!strcmp(line, "powerkey down") || !strcmp(line, "powerkey up")) {
-		power_key(server, line[9] == 'd');	/* (a test of the key, without a finger) */
+		/* (a test of the key, without a finger) */
+		if (!shot_chord(server, KEY_POWER, line[9] == 'd')) power_key(server, line[9] == 'd');
+	} else if (!strcmp(line, "volumekey down") || !strcmp(line, "volumekey up")) {
+		if (!shot_chord(server, KEY_VOLUMEDOWN, line[10] == 'd') && line[10] == 'd') volume_step(server, -1);
+	} else if (!strcmp(line, "screenshot")) {
+		shot_take(server, 60);
+	} else if (!strcmp(line, "screenrecord")) {
+		if (server->rec_pid > 0) rec_stop(server); else rec_due(server);
 	} else if (strncmp(line, "dialog_close", 12) == 0) {
 		dialog_close(server);
 	} else if (strncmp(line, "dialog ", 7) == 0) {
@@ -19907,6 +20205,10 @@ static void keyboard_handle_key(struct wl_listener *listener, void *data) {
 	}
 	if (event->state == WL_KEYBOARD_KEY_STATE_PRESSED && ringing_key(server, event->keycode)) {
 		swallowed_key = event->keycode;
+		return;
+	}
+	if ((event->keycode == KEY_POWER || event->keycode == KEY_VOLUMEDOWN) && !demoloop_active() &&
+	    shot_chord(server, event->keycode, event->state == WL_KEYBOARD_KEY_STATE_PRESSED)) {
 		return;
 	}
 	if (event->keycode == KEY_POWER) {
@@ -20530,6 +20832,8 @@ static bool plane_pick(struct zt_server *server, struct zt_toplevel *app, const 
 #define PLANE_NO(reason) do { why = reason; goto no; } while (0)
 	if (server->plane_off || getenv("ZTMETRO_NO_PLANE")) PLANE_NO("off");
 	if (g_panel_turn) PLANE_NO("the panel is turned");
+	/* neither a screenshot nor the recorder sees the planes: all in one frame */
+	if (server->shot_want || server->rec_pid > 0) PLANE_NO("the screen is being taken");
 	/* (the plane cannot turn: a turned page is the GPU's) */
 	if (server->orient != 0 || !server->frame_ident) PLANE_NO("turned");
 	if (!app_covers || !app || !app->mapped) PLANE_NO("no app at rest in front");
@@ -24331,6 +24635,9 @@ static void render_frame(struct zt_server *server) {
 	/* the colour temperature and the software brightness are not drawn here:
 	 * every quad is multiplied by them as it is drawn (frame_tint) */
 
+	if (server->shot_want) {
+		shot_read(server, OUT_W(output), OUT_H(output));
+	}
 	if (server->record_until && (int32_t)(server->record_until - now) > 0) {
 		/* Read a smaller title region when debugging resume, and write each
 		 * image once. Per-pixel stdio used to stall the transition we measured. */
@@ -24887,6 +25194,7 @@ static int reload(int signal_number, void *data) {
 			cf_rebuild(server, true);
 		}
 		if (theme != server->theme) {
+			theme_tell_apps(server);
 			draw_rounds(server);	/* the round buttons are drawn in the theme's ink */
 			/* and what else was drawn once in the theme's colours: made again
 			 * the next time it is wanted (the letter board keys on the theme
@@ -25264,6 +25572,9 @@ int main(int argc, char *argv[]) {
 	server.long_press_timer = wl_event_loop_add_timer(server.loop, long_press_fired, &server);
 	server.hwkey_timer = wl_event_loop_add_timer(server.loop, hwkey_held_fired, &server);
 	server.power_timer = wl_event_loop_add_timer(server.loop, power_held_fired, &server);
+	server.shot_timer = wl_event_loop_add_timer(server.loop, shot_due, &server);
+	server.rec_timer = wl_event_loop_add_timer(server.loop, rec_due, &server);
+	theme_tell_apps(&server);
 	server.dark_fd = -1;
 	server.dark_timer = wl_event_loop_add_timer(server.loop, dark_fired, &server);
 	server.press_timer = wl_event_loop_add_timer(server.loop, press_fired, &server);

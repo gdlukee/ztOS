@@ -201,10 +201,12 @@ static const struct { const char *key, *title, *about; } HAPTIC_GROUPS[] = {
 
 /* The quick actions there are, as the shell names them in `quick`. */
 static const char *const QUICK_IDS[] = { "wifi", "data", "bluetooth", "airplane", "rotation",
-	"flashlight", "location", "brightness", "settings", "vibrate", "none" };
+	"flashlight", "location", "brightness", "settings", "vibrate",
+	"screenshot", "record", "none" };
 static const char *const QUICK_NAMES[] = { "Wi-Fi", "Mobile data", "Bluetooth", "Airplane mode",
-	"Rotation lock", "Flashlight", "Location", "Brightness", "All settings", "Vibration", "(empty)" };
-#define N_QUICK 11
+	"Rotation lock", "Flashlight", "Location", "Brightness", "All settings", "Vibration",
+	"Screenshot", "Record screen", "(empty)" };
+#define N_QUICK 13
 
 struct network {
 	char ssid[64];
