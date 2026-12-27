@@ -1,22 +1,22 @@
-# ztOSIAL manifest: Samsung Galaxy S9 (Snapdragon: SCV38, SM-G9600;
-# starqltechn), Snapdragon 845. Mainline Linux covers this phone's hardware,
+# ztOSIAL manifest: Samsung Galaxy Note9 (Snapdragon: SM-N9600,
+# crownqltechn), Snapdragon 845, made from the Galaxy S9's. Mainline Linux covers this phone's hardware,
 # so every interface is served by its generic backend; this file only names
 # the nodes where guessing could be wrong. See design/ztOSIAL.md.
 
 [device]
-codename = "samsung-starqltechn"
-name = "Samsung Galaxy S9 (Snapdragon)"
+codename = "samsung-crownqltechn"
+name = "Samsung Galaxy Note9 (Snapdragon)"
 form_factor = "phone"
 scale = 2.5
 # what Settings shows (its processor, graphics, battery and about pages)
-model = "Samsung Galaxy S9 (SCV38 / SM-G9600, starqltechn)"
+model = "Samsung Galaxy Note9 (SM-N9600, crownqltechn)"
 soc = "Snapdragon 845"
 soc_long = "Qualcomm Snapdragon 845 (SDM845, 10nm LPP)"
 cpu_little = "Kryo 385 Silver"
 cpu_big = "Kryo 385 Gold"
 gpu = "Adreno 630"
 gpu_long = "Qualcomm Adreno 630 (freedreno)"
-battery = "3000 mAh Li-Ion"
+battery = "4000 mAh Li-Ion"
 
 [gsi]
 min = "0.2.0"

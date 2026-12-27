@@ -1,5 +1,5 @@
 [Unit]
-Description=Galaxy S9 (Snapdragon): firmware from the phone's own partitions
+Description=Galaxy Note9: firmware from the phone's own partitions
 Documentation=file:///usr/local/sbin/ztos-starq-firmware
 DefaultDependencies=no
 After=systemd-sysusers.service

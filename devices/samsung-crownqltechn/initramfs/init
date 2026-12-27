@@ -127,7 +127,7 @@ usb_up() {
 		return 1
 	fi
 	if [ ! -d "$g/functions/acm.GS0" ]; then
-		zboot_gadget "$g" "Galaxy S9 (Snapdragon) zboot rescue" || return 1
+		zboot_gadget "$g" "Galaxy Note9 zboot rescue" || return 1
 	fi
 	if [ -z "$(cat "$g/UDC" 2>/dev/null)" ]; then
 		echo "$udc" > "$g/UDC" || { log "usb: binding $udc failed"; return 1; }

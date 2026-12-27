@@ -93,8 +93,9 @@ go into both.
 ## Still rough
 
 - `build-kernel.sh` doesn't apply the speaker amp patch by itself yet.
-- The system is still built with the S9's target name, so the phone calls
-  itself a Galaxy S9 in Settings.
+- Plenty of files keep the S9's names (`starq`, `s9p`). That's on purpose: the
+  parts find each other by name, and ztOS updates keep merging cleanly. What
+  you see on the phone says Note9.
 - Wi-Fi firmware has to be copied in by hand from the phone's own stock
   firmware. It's Samsung's, so it isn't in this repository.
 

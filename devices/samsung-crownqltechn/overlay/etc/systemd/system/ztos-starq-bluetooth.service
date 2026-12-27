@@ -1,5 +1,5 @@
 [Unit]
-Description=Galaxy S9 (Snapdragon): Bluetooth set up, with the address from EFS
+Description=Galaxy Note9: Bluetooth set up, with the address from EFS
 Documentation=file:///usr/local/sbin/ztos-starq-bluetooth
 After=bluetooth.service ztos-starq-firmware.service
 Wants=bluetooth.service

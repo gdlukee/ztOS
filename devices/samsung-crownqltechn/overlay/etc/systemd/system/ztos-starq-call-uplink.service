@@ -1,5 +1,5 @@
 [Unit]
-Description=Galaxy S9 (Snapdragon): the phone's mics into calls
+Description=Galaxy Note9: the phone's mics into calls
 Documentation=file:///usr/local/sbin/ztos-starq-call-uplink
 After=q6voiced.service
 

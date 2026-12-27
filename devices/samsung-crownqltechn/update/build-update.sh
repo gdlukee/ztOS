@@ -51,6 +51,7 @@ stage() {
 		DESTDIR="$out" install install-browser ) > "$out.log" 2>&1 ||
 		{ tail -20 "$out.log" >&2; echo "$rev did not build" >&2; exit 1; }
 	cp -a "$src/os/overlay/." "$src/rootfs/overlay/." "$src/$dev/overlay/." "$out/"
+	mkdir -p "$out/vendor/ztos"; cp -a "$src/$dev/vendor/ztos/." "$out/vendor/ztos/"
 	local v; v=$(tr -d ' \n' < "$src/VERSION")
 	sed -i -e "s/^PRETTY_NAME=.*/PRETTY_NAME=\"ztOS $v\"/" -e "s/^VERSION=.*/VERSION=\"$v\"/" \
 		-e "s/^VERSION_ID=.*/VERSION_ID=\"$v\"/" -e "s/^BUILD_ID=.*/BUILD_ID=\"${v#*-}\"/" "$out/etc/os-release"
