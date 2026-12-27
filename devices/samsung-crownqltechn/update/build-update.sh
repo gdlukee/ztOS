@@ -44,7 +44,7 @@ stage() {
 	# (before the Note9 had a folder, its image was made with the S9's)
 	local dev=devices/samsung-crownqltechn
 	git cat-file -e "$rev:$dev" 2>/dev/null || dev=devices/samsung-starqltechn
-	git archive "$rev" ztmetro ial os rootfs $dev VERSION | tar -x -C "$src"
+	git archive "$rev" ztmetro ial os rootfs sdk android/waydroid $dev VERSION | tar -x -C "$src"
 	sed -i -E 's#(^|[[:space:]])/(usr|etc)/#\1$(DESTDIR)/\2/#g' "$src/ztmetro/Makefile"
 	( cd "$src/ztmetro" && PATH=$W/bin:$PATH make -j"$(( ($(nproc) + 1) / 2 ))" CC=xcc CXX="xcc --driver-mode=g++" CFLAGS=-O2 \
 		HOST_MACHINE=b700 HOST_ELF=b700 ZTMETRO_COMMIT="$(git -C "$TOP" rev-parse --short "$rev")" \
@@ -54,24 +54,58 @@ stage() {
 	local v; v=$(tr -d ' \n' < "$src/VERSION")
 	sed -i -e "s/^PRETTY_NAME=.*/PRETTY_NAME=\"ztOS $v\"/" -e "s/^VERSION=.*/VERSION=\"$v\"/" \
 		-e "s/^VERSION_ID=.*/VERSION_ID=\"$v\"/" -e "s/^BUILD_ID=.*/BUILD_ID=\"${v#*-}\"/" "$out/etc/os-release"
+	# the rest of an image, as the installer lays it down
+	mkdir -p "$out/usr/share/ztos" "$out/usr/lib/pkgconfig" "$out/usr/local/lib" "$out/usr/share/ztos-waydroid"
+	sed "s/\"version\": \"[^\"]*\"/\"version\": \"${v%%-*}\"/" "$src/ial/gsi.json" > "$out/usr/share/ztos/gsi.json"
+	cp -a "$src/ial/lib/ztos-ial.pc" "$out/usr/lib/pkgconfig/"
+	cp -a "$src/sdk" "$out/usr/local/lib/ztos-sdk"
+	local f w=$src/android/waydroid
+	for f in install.sh strip-image.sh patch-vendor.sh patch-composer.py patch-init-wake-alarm.py prune-missing-services.py \
+			waydroid.cfg network.py recover.sh audio-recover.py launch.sh power.sh ztos-waydroid-boot README.md \
+			ztos-waydroid-{network,session,boot,audio-reconnect}.service; do
+		[ ! -e "$w/$f" ] || cp -a "$w/$f" "$out/usr/share/ztos-waydroid/"
+	done
+	install -Dm755 "$w/ztos-waydroid-images" "$out/usr/lib/ztos/ztos-waydroid-images"
+	install -Dm644 "$w/ztos-waydroid-images.service" "$out/usr/lib/systemd/system/ztos-waydroid-images.service"
 	# /etc/os-release is a link to this one, as in every Arch system
 	mkdir -p "$out/usr/lib"; mv "$out/etc/os-release" "$out/usr/lib/os-release"
 }
+
+# Parts of an image this does not build. They have not changed since the
+# phone's image; the day one does, stop here instead of leaving it behind.
+S9=devices/samsung-starqltechn
+LEFT=$(git diff --name-only "$BASE" HEAD -- android/push android/atl prebuilts/ztOSAndroidRuntimeV1 prebuilts/ztos-media \
+	os/fonts os/apps apps/music ial/bin ial/ztos_ial ial/spec ial/systemd ial/dbus ial/lib/ztos-ial.c ial/lib/ztos-ial.h \
+	$S9/kernel $S9/boot $S9/initramfs $S9/userspace $S9/vendor $S9/layer.sh $S9/packages.txt)
+[ -z "$LEFT" ] || { echo "changed in ztOS, but this does not package it yet:" >&2; echo "$LEFT" >&2; exit 1; }
+
+# zrn-sdk, what the store and its apps run on: a repository of its own, which
+# the installer puts in every image at a fixed commit. The same one here.
+sdk() {
+	local out=$1 src=$W/zrn-sdk want
+	want=$(sed -n 's/^ZRN_SDK_COMMIT = "\([0-9a-f]\{40\}\)"$/\1/p' installer/ztos_installer/build.py)
+	[ -n "$want" ] || { echo "no zrn-sdk commit in the installer" >&2; return 1; }
+	echo "building zrn-sdk ${want:0:7} (log: $W/sdk.log)"
+	( set -e; git init -q "$src"; cd "$src"
+	  git fetch -q --depth 1 https://github.com/Zerone-Laboratories/zrn-sdk "$want"
+	  git checkout -q --detach FETCH_HEAD; [ "$(git rev-parse HEAD)" = "$want" ]
+	  PATH=$W/bin:$PATH make install CC=xcc PREFIX=/usr DESTDIR="$out" ) > "$W/sdk.log" 2>&1 ||
+		{ tail -20 "$W/sdk.log" >&2; echo "zrn-sdk did not build" >&2; return 1; }
+	find "$out" -name __pycache__ -prune -exec rm -rf {} +
+}
+sdk "$W/sdk" & sdk=$!
 stage "$BASE" "$W/old" & old=$!
 stage HEAD "$W/new" & new=$!
 wait $old || exit 1
 wait $new || exit 1
+wait $sdk || exit 1
+cp -a "$W/sdk/." "$W/new/"
 
-# Not in this package:
-#  zrn-crash*           a restart policy for every service, untried here
-#  rotation.conf        for the Exynos S9's sensor daemon
-SKIP='zrn-crash|^etc/ztoscsf/rotation\.conf$'
 
 P=$W/package/note9-ztos-update
 mkdir -p "$P/files"
 sum() { if [ -L "$1" ]; then echo "link:$(readlink "$1")"; elif [ -f "$1" ]; then sha256sum < "$1" | cut -d' ' -f1; else echo -; fi; }
 ( cd "$W/new" && find . \( -type f -o -type l \) -printf '%P\n' | LC_ALL=C sort ) | while IFS= read -r f; do
-	[[ $f =~ $SKIP ]] && continue
 	new=$(sum "$W/new/$f")
 	[ "$new" = "$(sum "$W/old/$f")" ] && continue
 	kind=text
@@ -81,10 +115,12 @@ sum() { if [ -L "$1" ]; then echo "link:$(readlink "$1")"; elif [ -f "$1" ]; the
 	# kind, new sum, the sum the phone's image had ("-": no such file), path
 	printf '%s\t%s\t%s\t%s\n' "$kind" "$new" "$(sum "$R/$f")" "$f" >> "$P/files.list"
 done
+# the packages an image has; the phone installs the ones it lacks
+sed 's/#.*//' os/packages/common | tr -s ' \t' '\n' | sed '/^$/d' | LC_ALL=C sort -u > "$P/packages"
 echo "$REV" > "$P/version"
 tr -d ' \n' < VERSION > "$P/ztos-version"
 install -m755 "$TOP/devices/samsung-crownqltechn/update/note9-ztos-update" "$P/note9-ztos-update"
-( cd "$P" && sha256sum files.list version ztos-version note9-ztos-update > SHA256SUMS )
+( cd "$P" && sha256sum files.list packages version ztos-version note9-ztos-update > SHA256SUMS )
 OUT=$TOP/out/note9-ztos-update-$REV.tar
 tar -C "$W/package" --owner=0 --group=0 -cf "$OUT" note9-ztos-update
 echo "$OUT: $(wc -l < "$P/files.list") files, $(du -h "$OUT" | cut -f1)"

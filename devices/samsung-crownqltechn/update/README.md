@@ -79,7 +79,18 @@ data.
    adb shell 'sync; umount /tmp/zr/proc /tmp/zr/dev /tmp/zr; reboot'
    ```
 
-## Not included yet
+## Things from outside this repository
 
-- **The crash-restart policy**, which is untried on this phone.
-- **Android (Waydroid)** changes.
+- **The [zrn SDK](https://github.com/Zerone-Laboratories/zrn-sdk)**, which the
+  store needs, is built in at the version ztOS picked.
+- **System packages** ztOS has started using are added with `pacman` before
+  anything else, so the phone needs internet. Nothing installed gets upgraded,
+  and undo leaves them in place.
+
+## Is anything left out?
+
+No. A phone that gets the update has what a full ztOS image has: the shell and
+its apps, system files, services, both SDKs, the Android setup files and the
+packages. If ztOS changes a part that this can't build yet (the kernel, the
+modem services or the Android runtime, for example), `build-update.sh` stops
+and says which.

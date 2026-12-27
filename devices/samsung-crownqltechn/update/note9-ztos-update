@@ -75,11 +75,21 @@ check() {
 		case $f in etc/ztoscoru/*|etc/systemd/system/$NEWUNIT) die "/$f was changed by hand, look at it first" ;; esac
 	done
 	echo "ztOS $(cat "$HERE/ztos-version") ($(cat "$HERE/version")): ${#TODO[@]} files to install"
+	NEED=()
+	if [ -f "$HERE/packages" ]; then
+		mapfile -t NEED < <(pacman -T $(cat "$HERE/packages") || true)
+		[ ${#NEED[@]} = 0 ] || echo "  packages to add first (needs internet): ${NEED[*]}"
+	fi
 	for f in "${KEEP[@]}"; do echo "  keeping your own version of /$f"; done
 }
 
 install_() {
 	check
+	# only what is missing, nothing installed is upgraded; undo leaves these
+	if [ ${#NEED[@]} -gt 0 ]; then
+		echo "adding packages"
+		pacman -S --needed --noconfirm "${NEED[@]}" || die "could not add the packages, nothing else was changed"
+	fi
 	[ ${#TODO[@]} -gt 0 ] || { echo "already up to date"; exit 0; }
 	local f b user home
 	b=$STATE/$(date +%Y%m%d-%H%M%S)
