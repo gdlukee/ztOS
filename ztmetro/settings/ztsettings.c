@@ -132,6 +132,7 @@ enum action {
 	ACT_WIFI_FORGET,
 	ACT_WIFI_DISCONNECT,
 	ACT_WIFI_AUTO,
+	ACT_WIFI_MAC,
 	ACT_BRIGHTNESS_STEP,
 	ACT_AUTOBRIGHTNESS,
 	ACT_OPENTONE,
@@ -782,6 +783,7 @@ static char *nm_field(char **cursor) {
 	"nmcli -t -f NAME connection show 2>/dev/null"
 
 static void bt_summary(char *out, size_t size);	/* Bluetooth, below */
+static void wifi_net_ask(void);
 static FILE *wifi_pipe;
 static char wifi_buf[16384];
 static size_t wifi_len;
@@ -852,6 +854,9 @@ static void wifi_ready(int fd, void *data) {
 		snprintf(app.wifi_status, sizeof(app.wifi_status), joined ? "connected to %.40s" :
 			"could not connect to %.40s: check the password", wifi_joining);
 		wifi_joining[0] = 0;
+	}
+	if (zmc.page == PAGE_WIFI_NET) {
+		wifi_net_ask();	/* its address may be another now */
 	}
 	zmc_busy(false);
 	zmc_redraw();
@@ -2089,7 +2094,8 @@ static double draw_display(cairo_t *cr) {
  * page shows. */
 static int wifi_menu = -1;
 static char wifi_net[64], wifi_net_info[400];
-static bool wifi_net_auto = true;
+static bool wifi_net_auto = true, wifi_net_random;
+static bool wifi_net_again;	/* asked for while an answer was still coming */
 static FILE *wifi_net_pipe;
 static size_t wifi_net_len;
 
@@ -2400,6 +2406,11 @@ static double draw_wifi_net(cairo_t *cr) {
 		}
 	}
 	y = zmc_switch(cr, y + 6, "Connect automatically", wifi_net_auto, ACT_WIFI_AUTO);
+	y = zmc_switch(cr, y, "Random address", wifi_net_random, ACT_WIFI_MAC);
+	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
+	y += zmc_text(cr, "When on, this network sees a made-up MAC address, always the same one, and not the phone's name. "
+		"A router that knows the phone will take it for a new device.",
+		FONT_REGULAR, 13, MARGIN, y - 6, zmc.width - 2 * MARGIN) + 14;
 	if (n && n->in_use) {
 		y = zmc_entry(cr, y, "disconnect", "", ACT_WIFI_DISCONNECT, 0);
 	} else if (n) {
@@ -3790,6 +3801,30 @@ static void activate(int action, int arg) {
 		if (system(command) != 0) {}
 		break;
 	}
+	case ACT_WIFI_MAC: {
+		/* "stable": made up once for each network, so a router isn't handed
+		 * a new device every time. It is taken up on connecting. */
+		if (wifi_pipe) break;	/* still busy with the last one */
+		char command[700], quoted[200];
+		const char *name = wifi_net_random ? "yes" : "no";
+		wifi_net_random = !wifi_net_random;
+		shell_quote(quoted, sizeof(quoted), wifi_net);
+		int len = snprintf(command, sizeof(command), "nmcli connection modify id %s "
+			"802-11-wireless.cloned-mac-address %s ipv4.dhcp-send-hostname %s "
+			"ipv6.dhcp-send-hostname %s >/dev/null 2>&1",
+			quoted, wifi_net_random ? "stable" : "permanent", name, name);
+		bool in_use = false;
+		for (int i = 0; i < app.n_networks; i++) {
+			in_use |= app.networks[i].in_use && strcmp(app.networks[i].ssid, wifi_net) == 0;
+		}
+		if (in_use) {
+			snprintf(command + len, sizeof(command) - len,
+				" && nmcli -w 25 connection up id %s >/dev/null 2>&1", quoted);
+			snprintf(app.wifi_status, sizeof(app.wifi_status), "reconnecting to %.40s...", wifi_net);
+		}
+		wifi_refresh(command);
+		break;
+	}
 	case ACT_WIFI_CONNECT: {
 		if (arg < 0 || arg >= app.n_networks) {
 			break;
@@ -4177,7 +4212,13 @@ static void wifi_net_ready(int fd, void *data) {
 	pclose(wifi_net_pipe);
 	wifi_net_pipe = NULL;
 	buf[wifi_net_len] = 0;
+	if (wifi_net_again) {
+		wifi_net_again = false;	/* that was the answer to an older question */
+		wifi_net_ask();
+		return;
+	}
 	wifi_net_info[0] = 0;
+	wifi_net_random = false;	/* (never set: nothing after the colon) */
 	char *save = NULL;
 	for (char *line = strtok_r(buf, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
 		char *colon = strchr(line, ':');
@@ -4188,6 +4229,9 @@ static void wifi_net_ready(int fd, void *data) {
 			!strcmp(line, "GENERAL.HWADDR") ? "MAC address" : NULL;
 		if (!strcmp(line, "connection.autoconnect")) {
 			wifi_net_auto = strcmp(colon + 1, "no") != 0;
+		} else if (!strcmp(line, "802-11-wireless.cloned-mac-address")) {
+			wifi_net_random = !strcmp(colon + 1, "stable") || !strcmp(colon + 1, "random") ||
+				!strcmp(colon + 1, "stable-ssid");
 		} else if (name && !strstr(wifi_net_info, name)) {
 			size_t at = strlen(wifi_net_info);
 			char value[80];
@@ -4204,14 +4248,22 @@ static void wifi_net_ready(int fd, void *data) {
 }
 
 static void wifi_net_set(const char *ssid) {
-	char command[700], quoted[200];
 	snprintf(wifi_net, sizeof(wifi_net), "%s", ssid);
 	wifi_net_info[0] = 0;
 	wifi_net_auto = true;
-	if (wifi_net_pipe) return;
-	shell_quote(quoted, sizeof(quoted), ssid);
+	wifi_net_random = false;
+	wifi_net_ask();
+}
+
+static void wifi_net_ask(void) {
+	char command[900], quoted[200];
+	if (wifi_net_pipe) {
+		wifi_net_again = true;
+		return;
+	}
+	shell_quote(quoted, sizeof(quoted), wifi_net);
 	/* the profile's own setting; and the device's addresses if it is the one in use */
-	snprintf(command, sizeof(command), "nmcli -t -f connection.autoconnect connection show id %s 2>/dev/null; "
+	snprintf(command, sizeof(command), "nmcli -t -f connection.autoconnect,802-11-wireless.cloned-mac-address connection show id %s 2>/dev/null; "
 		"D=$(nmcli -t -f DEVICE,TYPE device | sed -n 's/:wifi$//p' | head -1); "
 		"[ \"$(nmcli -t -f GENERAL.CONNECTION device show \"$D\" 2>/dev/null | cut -d: -f2-)\" = %s ] && "
 		"nmcli -t -f GENERAL.HWADDR,IP4.ADDRESS,IP4.GATEWAY,IP4.DNS device show \"$D\" 2>/dev/null",
