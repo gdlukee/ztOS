@@ -397,6 +397,8 @@ struct zt_toplevel {
     bool background_hidden;
 	bool introduced;	/* it has been in front before */
 	bool android_runtime;	/* resize Android layouts above the keyboard */
+	bool text_input;	/* asks for the keyboard by text-input-v3 (GTK, Qt): resized above it too */
+	int osk_seen_h;		/* its height when it was last seen to change under the keyboard */
 	bool waydroid_ime;	/* Android IME visibility drives the host keyboard */
 	bool waydroid_boot;	/* temporary boot surface, never an app */
 	uint32_t commit_ms;	/* when it last committed a buffer */
@@ -1117,6 +1119,7 @@ struct zt_server {
 	uint32_t client_tap_ms;
 	double client_tap_y;		/* below the status bar, in screen points, unlifted */
 	bool osk_pending;		/* a field asked by itself: shown at the next tap */
+	uint32_t osk_pending_tap;	/* the last tap there had been by then */
 	/* Hyperscan: the search button's search over apps, settings, files
 	 * and the web (see hyper_open) */
 	bool hyper;
@@ -10678,7 +10681,7 @@ static void draw_osk(struct zt_server *server) {
 static bool is_terminal(struct zt_toplevel *toplevel);
 static double app_height(struct zt_server *server) {
 	bool make_room = server->osk_visible && server->shown &&
-		(is_terminal(server->shown) || server->shown->android_runtime);
+		(is_terminal(server->shown) || server->shown->android_runtime || server->shown->text_input);
 	return area_h(server) - (make_room ? server->osk_h : 0);	/* (the view's apps' area) */
 }
 
@@ -10686,8 +10689,11 @@ static double app_height(struct zt_server *server) {
  * being typed into to end above the keyboard, and no more. */
 static void animate(struct zt_server *server, float *value, float to, uint32_t duration,
 		uint32_t delay, bool ease_in);
+#define OSK_SETTLE_MS	350	/* for an app to draw itself at the size left above the keyboard */
+static double app_fit(struct zt_server *server, struct zt_toplevel *toplevel);
 static void osk_lift(struct zt_server *server) {
 	float lift = 0;
+	uint32_t delay = 0;
 	if (server->osk_visible && server->shown && !is_terminal(server->shown) &&
 			!server->shown->android_runtime && server->osk_box_bottom >= 0 && !server->osk_app_resizes) {
 		double keyboard_top = osk_top(server);
@@ -10696,8 +10702,26 @@ static void osk_lift(struct zt_server *server) {
 		if (lift > server->osk_h) {
 			lift = server->osk_h;
 		}
+		struct zt_toplevel *t = server->shown;
+		if (t->text_input && t->xdg_toplevel->base->geometry.height * app_fit(server, t) <=
+				app_height(server) + 1) {
+			lift = 0;	/* all of it is above the keyboard already */
+		}
+		/* An app given less room moves its box up itself, and says so
+		 * (text_input_commit): lifted only if by then it has not, as one
+		 * that won't go that small. */
+		if (lift > 0 && server->shown->text_input && server->app_lift == 0) {
+			delay = OSK_SETTLE_MS;
+		}
 	}
-	animate(server, &server->app_lift, lift, OSK_MS, 0, false);
+	/* (one still waiting to start would lift it after all) */
+	for (int i = 0; i < MAX_ANIMS; i++) {
+		if (server->anims[i].active && server->anims[i].value == &server->app_lift &&
+				server->anims[i].start > now_ms()) {
+			server->anims[i].active = false;
+		}
+	}
+	animate(server, &server->app_lift, lift, OSK_MS, delay, false);
 }
 
 /* Some apps will not go as narrow as the screen (a browser stops at 450
@@ -13756,6 +13780,11 @@ static void xdg_toplevel_commit(struct wl_listener *listener, void *data) {
 	} else {
 		/* it may have come out wider than it was asked to be */
 		app_configure(server, toplevel);
+		if (toplevel->text_input && toplevel == server->shown && server->osk_visible &&
+				xdg->geometry.height != toplevel->osk_seen_h) {
+			toplevel->osk_seen_h = xdg->geometry.height;
+			osk_lift(server);	/* it has drawn at the size left above the keyboard */
+		}
 	}
 	if (toplevel->rot_pending && buffer &&
 			(int32_t)(xdg->current.configure_serial - toplevel->size_serial) >= 0) {
@@ -13886,6 +13915,8 @@ static void server_new_decoration(struct wl_listener *listener, void *data) {
 
 /* ---- text-input-v3: a focused field asks for the keyboard ----------------- */
 
+#define OSK_TAP_MS	1500	/* (see text_input_enable) */
+#define OSK_ANSWER_MS	250
 static void text_input_commit(struct wl_listener *listener, void *data) {
 	struct zt_text_input *ti = wl_container_of(listener, ti, commit);
 	struct zt_server *server = ti->server;
@@ -13897,6 +13928,14 @@ static void text_input_commit(struct wl_listener *listener, void *data) {
 	/* the line being typed on, and a little below for the box around it;
 	 * in screen points, for a window shown smaller than it is (app_fit) */
 	double fdx, bottom = (r->y + r->height - geo->y + 8) * app_draw_fit(server, server->shown, &fdx);
+	if (server->osk_pending && server->client_tap_ms != server->osk_pending_tap &&
+			now_ms() - server->client_tap_ms <= OSK_ANSWER_MS) {
+		/* A tap after the one that opened the chat, and the box answers it:
+		 * it was touched. (Where it says it is can't be relied on: Telegram
+		 * was seen to be out by 120 points in a window that had moved.) */
+		server->osk_pending = false;
+		osk_show(server, true);
+	}
 	if (bottom != server->osk_box_bottom) {
 		server->osk_box_bottom = bottom;
 		server->osk_app_resizes = false;	/* a text-input-v3 app: lifted as before */
@@ -13907,13 +13946,44 @@ static void text_input_commit(struct wl_listener *listener, void *data) {
 /* A field asking for the keyboard. Shown only when it follows the user's own
  * tap in the app, as Android does: a page that focuses a field by itself
  * (autofocus, a page loaded, the window coming back) does not pull the
- * keyboard up over it; it waits for the next tap. */
-#define OSK_TAP_MS	1500
+ * keyboard up over it; it waits for the next tap. (text_input_enable) */
+
+/* Telegram (and what is made from it) puts the cursor in the message box as a
+ * chat is opened, which is a tap too: there the keyboard is for a tap at the
+ * box itself, so that a chat can be read first. */
+static bool osk_tap_counts(struct zt_server *server, struct zt_text_input *ti) {
+	const char *id = server->shown ? server->shown->xdg_toplevel->app_id : NULL;
+	if (!id || (!strcasestr(id, "telegram") && !strcasestr(id, "ayugram")) || !ti ||
+			!(ti->input->current.features & WLR_TEXT_INPUT_V3_FEATURE_CURSOR_RECTANGLE)) {
+		return true;
+	}
+	struct wlr_box *r = &ti->input->current.cursor_rectangle;
+	struct wlr_box *geo = &server->shown->xdg_toplevel->base->geometry;
+	double fdx, fit = app_draw_fit(server, server->shown, &fdx);
+	double top = (r->y - geo->y) * fit, bottom = (r->y + r->height - geo->y) * fit;
+	return server->client_tap_y > top - 24 && server->client_tap_y < bottom + 24;
+}
+
+/* The field in front that has asked for the keyboard, if any. */
+static struct zt_text_input *text_input_on(struct zt_server *server) {
+	struct zt_text_input *ti;
+	wl_list_for_each(ti, &server->text_inputs, link) {
+		if (ti->input->focused_surface && ti->input->current_enabled) {
+			return ti;
+		}
+	}
+	return NULL;
+}
+
 static void text_input_enable(struct wl_listener *listener, void *data) {
 	struct zt_text_input *ti = wl_container_of(listener, ti, enable);
 	struct zt_server *server = ti->server;
-	if (now_ms() - server->client_tap_ms > OSK_TAP_MS) {
+	if (server->shown) {
+		server->shown->text_input = true;
+	}
+	if (now_ms() - server->client_tap_ms > OSK_TAP_MS || !osk_tap_counts(server, ti)) {
 		server->osk_pending = true;
+		server->osk_pending_tap = server->client_tap_ms;
 		return;
 	}
 	server->osk_pending = false;
@@ -17677,7 +17747,7 @@ static void touch_begin(struct zt_server *server, int32_t id, double px, double 
 		wlr_seat_touch_notify_frame(server->seat);
 		server->client_tap_ms = now_ms();
 		server->client_tap_y = y + server->app_lift - area_y(server);
-		if (server->osk_pending) {
+		if (server->osk_pending && osk_tap_counts(server, text_input_on(server))) {
 			/* a field the page focused by itself: now the user is in it */
 			server->osk_pending = false;
 			server->osk_box_bottom = server->client_tap_y + 36;
