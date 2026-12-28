@@ -1225,7 +1225,8 @@ static double draw_main(cairo_t *cr) {
 	y = zmc_entry(cr, y, "Bluetooth", detail, ACT_OPEN_PAGE, PAGE_BLUETOOTH);
 
 	cell_load();
-	snprintf(detail, sizeof(detail), "%s%s%s%s", cell.operator[0] ? cell.operator : "no service",
+	snprintf(detail, sizeof(detail), "%s%s%s%s", !strcmp(cell.sim, "absent") ? "no SIM" :
+		cell.operator[0] ? cell.operator : "no service",
 		cell.tech[0] ? ", " : "", cell.tech, !cell.data_on ? ", data off" : cell.data ?
 		", data connected" : ", data on");
 	y = zmc_entry(cr, y, "cellular + SIM", detail, ACT_OPEN_PAGE, PAGE_MOBILE);

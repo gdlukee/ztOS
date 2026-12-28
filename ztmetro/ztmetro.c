@@ -7685,9 +7685,16 @@ static bool cell_registered(struct zt_server *server) {
 	return strcmp(server->cell_reg, "home") == 0 || strcmp(server->cell_reg, "roaming") == 0;
 }
 
-/* The modem reports and is not on a network: searching, or no service. */
+/* No SIM card in the phone (the modem says so). */
+static bool cell_no_sim(struct zt_server *server) {
+	return server->cell_known && strcmp(server->cell_sim, "absent") == 0;
+}
+
+/* The modem reports and is not on a network: searching, or no service. (With
+ * no card, or one that waits for its code, there is nothing it looks for.) */
 static bool cell_searching(struct zt_server *server) {
-	return server->cell_known && !server->cell_airplane && !cell_registered(server);
+	return server->cell_known && !server->cell_airplane && !cell_registered(server) && !cell_no_sim(server) &&
+		strcmp(server->cell_sim, "pin") != 0 && strcmp(server->cell_sim, "puk") != 0;
 }
 
 #define SIGNAL_SWEEP_MS 280	/* one bar to the next */
@@ -7798,6 +7805,38 @@ static void draw_signal(cairo_t *cr, double x, double base, double w, double h, 
 		cairo_rectangle(cr, x + i * pitch, base - bh, bar, bh);
 		cairo_fill(cr);
 	}
+}
+
+/* In the bars' place with no SIM: a card, its corner cut, struck through. */
+static void draw_no_sim(cairo_t *cr, double x, double base, double w, double h,
+		double fr, double fg, double fb) {
+	double cw = h * 0.74, cut = h * 0.26, cx = x + (w - cw) / 2, line = h * 0.11;
+	double y0 = base - h + line / 2, y1 = base - line / 2, x0 = cx + line / 2, x1 = cx + cw - line / 2;
+	cairo_save(cr);
+	cairo_push_group(cr);
+	cairo_set_source_rgb(cr, fr, fg, fb);
+	cairo_set_line_width(cr, line);
+	cairo_move_to(cr, x0 + cut, y0);
+	cairo_line_to(cr, x1, y0);
+	cairo_line_to(cr, x1, y1);
+	cairo_line_to(cr, x0, y1);
+	cairo_line_to(cr, x0, y0 + cut);
+	cairo_close_path(cr);
+	cairo_stroke(cr);
+	cairo_rectangle(cr, cx + cw * 0.3, base - h * 0.45, cw * 0.4, h * 0.25);
+	cairo_fill(cr);
+	/* the stroke, with a gap cut either side of it */
+	cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+	for (int k = 0; k < 2; k++) {
+		cairo_set_operator(cr, k ? CAIRO_OPERATOR_OVER : CAIRO_OPERATOR_CLEAR);
+		cairo_set_line_width(cr, k ? line * 1.15 : line * 3.2);
+		cairo_move_to(cr, cx - h * 0.09, base - h * 0.95);
+		cairo_line_to(cr, cx + cw + h * 0.09, base - h * 0.05);
+		cairo_stroke(cr);
+	}
+	cairo_pop_group_to_source(cr);
+	cairo_paint(cr);
+	cairo_restore(cr);
 }
 
 static void draw_wifi(cairo_t *cr, double x, double base, double s, int bars,
@@ -8002,8 +8041,12 @@ static void status_row(struct zt_server *server, cairo_t *cr, bool details, bool
 	} else {
 		bool there = server->cell_known && cell_registered(server);
 		bool searching = cell_searching(server);
-		draw_signal(cr, x, base, cell * 1.75, cell * 1.15, there ? bars_lit(server) : 0,
-			searching ? server->signal_sweep % 5 : -1, fgr, fgg, fgb);
+		if (cell_no_sim(server)) {
+			draw_no_sim(cr, x, base, cell * 1.75, cell * 1.25, fgr, fgg, fgb);
+		} else {
+			draw_signal(cr, x, base, cell * 1.75, cell * 1.15, there ? bars_lit(server) : 0,
+				searching ? server->signal_sweep % 5 : -1, fgr, fgg, fgb);
+		}
 		if (searching) signal_sweep_kick(server);
 		st_cell_put(server, ST_SIGNAL, x, base - cell * 1.15, x + cell * 1.75, base);	/* (its arrow is inside) */
 		if (server->st_arrow_at == 1 && server->st_arrow > 0.001f) {
@@ -8261,6 +8304,7 @@ static void status_row(struct zt_server *server, cairo_t *cr, bool details, bool
 		/* the SIM, by its network's name */
 		const char *sim = server->cell_airplane ? "airplane mode" :
 			!server->cell_known ? "No service" :
+			strcmp(server->cell_sim, "pin") == 0 || strcmp(server->cell_sim, "puk") == 0 ? "SIM locked" :
 			strcmp(server->cell_sim, "ready") != 0 ? "No SIM" :
 			server->cell_operator[0] ? server->cell_operator :
 			strcmp(server->cell_reg, "searching") == 0 ? "Searching..." : "No service";

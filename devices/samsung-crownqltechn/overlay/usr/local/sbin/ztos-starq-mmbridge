@@ -141,6 +141,39 @@ def wifi_bars():
     return -1
 
 
+SIM_LOOK_S = 15
+sim_card = {'there': True, 'absent': 0, 'next': 0.0}
+
+
+def sim_there():
+    """Whether a card is in the slot, asked of the modem itself: ModemManager
+    keeps the one it found at its start, and goes on "searching" with it when
+    the tray is pulled out. Only called without a network (with one there is a
+    card), and asks every SIM_LOOK_S. Gone means two answers in a row."""
+    now = time.monotonic()
+    if now < sim_card['next']:
+        return sim_card['there']
+    sim_card['next'] = now + SIM_LOOK_S
+    try:
+        out = subprocess.run(['qmicli', '-d', 'qrtr://0', '--uim-get-card-status'],
+                             capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return sim_card['there']
+    if out.returncode or 'Card state:' not in out.stdout:
+        return sim_card['there']        # no answer: as it was
+    if "Card state: 'present'" in out.stdout:
+        there, sim_card['absent'] = True, 0
+    else:
+        sim_card['absent'] += 1
+        there = sim_card['there'] and sim_card['absent'] < 2
+        if there:
+            sim_card['next'] = now + PERIOD_S
+    if there != sim_card['there']:
+        log('the SIM is back' if there else 'the SIM was taken out')
+    sim_card['there'] = there
+    return there
+
+
 def refresh():
     m = modem_path()
     s = {'sim': 'absent', 'operator': '', 'bars': 0, 'registered': 'none', 'tech': '', 'airplane': 0,
@@ -167,6 +200,10 @@ def refresh():
         reg = prop(m, MM + '.Modem.Modem3gpp', 'RegistrationState', 0)
         s['registered'] = REG.get(reg, 'searching' if state == STATE_SEARCHING else 'none')
         registered = s['registered'] in ('home', 'roaming')
+        if registered:
+            sim_card.update(there=True, absent=0, next=0.0)
+        elif s['sim'] == 'ready' and not s['airplane'] and not sim_there():
+            s['sim'], s['registered'] = 'absent', 'none'
         s['bars'] = 0 if not registered else max(1, min(5, (int(quality) + 19) // 20))
         s['operator'] = prop(m, MM + '.Modem.Modem3gpp', 'OperatorName', '') if registered else ''
         techs = prop(m, MM + '.Modem', 'AccessTechnologies', 0)
