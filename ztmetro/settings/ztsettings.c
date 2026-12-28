@@ -916,9 +916,20 @@ static char *nm_field(char **cursor) {
  * networks in range and the saved connections, and the main loop collects
  * what it prints while the loading dots run. Nothing waits on it.
  */
+/* WIFI_SAVED_RAW: every saved Wi-Fi profile, two lines each: its UUID and its network's name.
+ * (The profile's own name can be anything: one made at the first setup was
+ * called "home", and Settings, which looked for the network's name, never
+ * found it.) */
+/* $U: the profile of the network %s (quoted), the one in use first, or nothing */
+#define WIFI_FIND "U=$(S=%s; export S; { " WIFI_SAVED_RAW "; } | " \
+	"awk 'n { n = 0; if ($0 == ENVIRON[\"S\"]) { print u; exit } next } length($0) == 36 { u = $0; n = 1 }'); "
+#define WIFI_SAVED_RAW "p=$(nmcli -t -f UUID,TYPE connection show 2>/dev/null | sed -n 's/:802-11-wireless$//p'); " \
+	"[ -n \"$p\" ] && nmcli -e no -g connection.uuid,802-11-wireless.ssid connection show $p 2>/dev/null"
 #define WIFI_QUERY "nmcli radio wifi 2>/dev/null; echo @list; " \
 	"nmcli -t -f IN-USE,SSID,SIGNAL,SECURITY device wifi list 2>/dev/null; echo @known; " \
-	"nmcli -t -f NAME connection show 2>/dev/null"
+	"p=$(nmcli -t -f UUID,TYPE connection show 2>/dev/null | sed -n 's/:802-11-wireless$//p'); " \
+	"[ -n \"$p\" ] && nmcli -g connection.uuid,802-11-wireless.ssid connection show $p 2>/dev/null | " \
+	"awk 'n { n = 0; print; next } length($0) == 36 { n = 1 }'"
 
 static void bt_summary(char *out, size_t size);	/* Bluetooth, below */
 static void wifi_net_ask(void);
@@ -1003,7 +1014,7 @@ static void wifi_ready(int fd, void *data) {
 /* Ask again, after running `first` (a shell command, or NULL). */
 static void wifi_refresh(const char *first) {
 	if (wifi_pipe) return;	/* an answer is already on its way */
-	char command[1024];
+	char command[2600];
 	snprintf(command, sizeof(command), "%s%s" WIFI_QUERY, first ? first : "", first ? "; " : "");
 	wifi_pipe = popen(command, "r");
 	if (!wifi_pipe) return;
@@ -1034,8 +1045,13 @@ static FILE *summary_pipe;
 static char summary_buf[1024];
 static size_t summary_len;
 
+/* The joined network's own name first ("ssid"): the saved profile's, all that
+ * "device" gives, can be anything. */
+#define SUMMARY_QUERY "nmcli -t -f IN-USE,SSID device wifi list --rescan no 2>/dev/null | sed -n 's/^\\*:/ssid:/p'; " \
+	"nmcli -t -f TYPE,STATE,CONNECTION device 2>/dev/null"
+
 static void summary_parse(const char *text, char *out, size_t size) {
-	char line[160];
+	char line[160], ssid[64] = "";
 	snprintf(out, size, "off");
 	while (*text) {
 		size_t n = strcspn(text, "\n");
@@ -1043,9 +1059,11 @@ static void summary_parse(const char *text, char *out, size_t size) {
 		text += n + (text[n] ? 1 : 0);
 		char *cursor = line;
 		char *type = nm_field(&cursor), *state = nm_field(&cursor), *name = nm_field(&cursor);
-		if (strcmp(type, "wifi") == 0) {
+		if (strcmp(type, "ssid") == 0) {
+			snprintf(ssid, sizeof(ssid), "%s", state);
+		} else if (strcmp(type, "wifi") == 0) {
 			if (strcmp(state, "connected") == 0) {
-				snprintf(out, size, "%s", name);
+				snprintf(out, size, "%s", ssid[0] ? ssid : name);
 			} else if (strcmp(state, "unavailable") != 0) {
 				snprintf(out, size, "not connected");
 			}
@@ -1076,14 +1094,14 @@ static void wifi_summary(char *out, size_t size) {
 	uint32_t now = zmc_now_ms();
 	if (!zmc.configured) {
 		/* drawing a page into a file: wait for the answer */
-		FILE *p = popen("nmcli -t -f TYPE,STATE,CONNECTION device 2>/dev/null", "r");
+		FILE *p = popen(SUMMARY_QUERY, "r");
 		size_t len = p ? fread(summary_buf, 1, sizeof(summary_buf) - 1, p) : 0;
 		if (p) pclose(p);
 		summary_buf[len] = 0;
 		summary_parse(summary_buf, summary_now, sizeof(summary_now));
 	} else if (!summary_pipe && (!summary_at || now - summary_at > 5000)) {
 		summary_at = now;
-		summary_pipe = popen("nmcli -t -f TYPE,STATE,CONNECTION device 2>/dev/null", "r");
+		summary_pipe = popen(SUMMARY_QUERY, "r");
 		if (summary_pipe) {
 			summary_len = 0;
 			zmc_watch_fd(fileno(summary_pipe), summary_ready, NULL);
@@ -3915,9 +3933,9 @@ static void activate(int action, int arg) {
 		}
 		break;
 	case ACT_WIFI_FORGET: {
-		char first[300], quoted[200];
+		char first[900], quoted[200];
 		shell_quote(quoted, sizeof(quoted), wifi_net);
-		snprintf(first, sizeof(first), "nmcli connection delete id %s >/dev/null 2>&1", quoted);
+		snprintf(first, sizeof(first), WIFI_FIND "[ -n \"$U\" ] && nmcli connection delete uuid \"$U\" >/dev/null 2>&1", quoted);
 		snprintf(app.wifi_status, sizeof(app.wifi_status), "deleting %.40s...", wifi_net);
 		if (zmc.page == PAGE_WIFI_NET) {
 			zmc_go(PAGE_WIFI, -1);
@@ -3926,9 +3944,9 @@ static void activate(int action, int arg) {
 		break;
 	}
 	case ACT_WIFI_DISCONNECT: {
-		char first[300], quoted[200];
+		char first[900], quoted[200];
 		shell_quote(quoted, sizeof(quoted), wifi_net);
-		snprintf(first, sizeof(first), "nmcli connection down id %s >/dev/null 2>&1", quoted);
+		snprintf(first, sizeof(first), WIFI_FIND "[ -n \"$U\" ] && nmcli connection down uuid \"$U\" >/dev/null 2>&1", quoted);
 		snprintf(app.wifi_status, sizeof(app.wifi_status), "disconnecting from %.40s...", wifi_net);
 		if (zmc.page == PAGE_WIFI_NET) {
 			zmc_go(PAGE_WIFI, -1);
@@ -3937,11 +3955,11 @@ static void activate(int action, int arg) {
 		break;
 	}
 	case ACT_WIFI_AUTO: {
-		char command[320], quoted[200];
+		char command[900], quoted[200];
 		wifi_net_auto = !wifi_net_auto;
 		shell_quote(quoted, sizeof(quoted), wifi_net);
-		snprintf(command, sizeof(command), "nmcli connection modify id %s connection.autoconnect %s "
-			">/dev/null 2>&1 &", quoted, wifi_net_auto ? "yes" : "no");
+		snprintf(command, sizeof(command), "{ " WIFI_FIND "[ -n \"$U\" ] && "
+			"nmcli connection modify uuid \"$U\" connection.autoconnect %s; } >/dev/null 2>&1 &", quoted, wifi_net_auto ? "yes" : "no");
 		if (system(command) != 0) {}
 		break;
 	}
@@ -3949,11 +3967,11 @@ static void activate(int action, int arg) {
 		/* "stable": made up once for each network, so a router isn't handed
 		 * a new device every time. It is taken up on connecting. */
 		if (wifi_pipe) break;	/* still busy with the last one */
-		char command[700], quoted[200];
+		char command[1200], quoted[200];
 		const char *name = wifi_net_random ? "yes" : "no";
 		wifi_net_random = !wifi_net_random;
 		shell_quote(quoted, sizeof(quoted), wifi_net);
-		int len = snprintf(command, sizeof(command), "nmcli connection modify id %s "
+		int len = snprintf(command, sizeof(command), WIFI_FIND "[ -n \"$U\" ] && nmcli connection modify uuid \"$U\" "
 			"802-11-wireless.cloned-mac-address %s ipv4.dhcp-send-hostname %s "
 			"ipv6.dhcp-send-hostname %s >/dev/null 2>&1",
 			quoted, wifi_net_random ? "stable" : "permanent", name, name);
@@ -3963,7 +3981,7 @@ static void activate(int action, int arg) {
 		}
 		if (in_use) {
 			snprintf(command + len, sizeof(command) - len,
-				" && nmcli -w 25 connection up id %s >/dev/null 2>&1", quoted);
+				" && nmcli -w 25 connection up uuid \"$U\" >/dev/null 2>&1");
 			snprintf(app.wifi_status, sizeof(app.wifi_status), "reconnecting to %.40s...", wifi_net);
 		}
 		wifi_refresh(command);
@@ -3988,9 +4006,9 @@ static void activate(int action, int arg) {
 		}
 		if (n->known || !n->secured) {
 			/* one it has been on before, or an open one: straight on */
-			char first[400], quoted[200];
+			char first[900], quoted[200];
 			shell_quote(quoted, sizeof(quoted), n->ssid);
-			snprintf(first, sizeof(first), n->known ? "nmcli -w 15 connection up id %s >/dev/null 2>&1" :
+			snprintf(first, sizeof(first), n->known ? WIFI_FIND "[ -n \"$U\" ] && nmcli -w 15 connection up uuid \"$U\" >/dev/null 2>&1" :
 				"nmcli -w 20 device wifi connect %s >/dev/null 2>&1", quoted);
 			snprintf(app.wifi_status, sizeof(app.wifi_status), "connecting to %.40s...", n->ssid);
 			snprintf(wifi_joining, sizeof(wifi_joining), "%s", n->ssid);
@@ -4422,18 +4440,19 @@ static void wifi_net_set(const char *ssid) {
 }
 
 static void wifi_net_ask(void) {
-	char command[900], quoted[200];
+	char command[1500], quoted[200];
 	if (wifi_net_pipe) {
 		wifi_net_again = true;
 		return;
 	}
 	shell_quote(quoted, sizeof(quoted), wifi_net);
 	/* the profile's own setting; and the device's addresses if it is the one in use */
-	snprintf(command, sizeof(command), "nmcli -t -f connection.autoconnect,802-11-wireless.cloned-mac-address connection show id %s 2>/dev/null; "
+	snprintf(command, sizeof(command), WIFI_FIND "[ -n \"$U\" ] || exit; "
+		"nmcli -t -f connection.autoconnect,802-11-wireless.cloned-mac-address connection show uuid \"$U\" 2>/dev/null; "
 		"D=$(nmcli -t -f DEVICE,TYPE device | sed -n 's/:wifi$//p' | head -1); "
-		"[ \"$(nmcli -t -f GENERAL.CONNECTION device show \"$D\" 2>/dev/null | cut -d: -f2-)\" = %s ] && "
+		"[ \"$(nmcli -t -f GENERAL.CON-UUID device show \"$D\" 2>/dev/null | cut -d: -f2-)\" = \"$U\" ] && "
 		"nmcli -t -f GENERAL.HWADDR,IP4.ADDRESS,IP4.GATEWAY,IP4.DNS device show \"$D\" 2>/dev/null",
-		quoted, quoted);
+		quoted);
 	wifi_net_pipe = popen(command, "r");
 	if (!wifi_net_pipe) return;
 	wifi_net_len = 0;
