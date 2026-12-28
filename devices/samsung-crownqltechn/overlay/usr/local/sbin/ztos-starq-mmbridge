@@ -38,6 +38,10 @@ APNS_FILE = '/usr/share/ztoscorenetworking/apns'
 WANT_DATA = '/var/lib/ztoscorenetworking/data-on'
 NM_CONNECTION = 'ztos-mobile'
 PERIOD_S = 3
+# With the screen off and nothing going on: ModemManager's own signals bring
+# calls and messages (on_signal), and this only makes sure of it
+DARK_PERIOD_S = 10
+BUSY_S = 30                       # after such a signal, every PERIOD_S this long
 
 # MMModemState, MMCallState, MMSmsState
 STATE_DISABLED, STATE_ENABLED, STATE_SEARCHING, STATE_REGISTERED, STATE_CONNECTED = 3, 6, 7, 8, 11
@@ -57,6 +61,7 @@ dialing = {'number': '', 'until': 0}     # a call asked for, until ModemManager 
 shell_after_publish = []                  # lines for the shell once the status is written
 seen_sms = set()
 user_runtime = None
+screen = {'on': True, 'busy': 0.0, 'timer': 0, 'soon': 0}
 
 
 def log(text):
@@ -177,7 +182,8 @@ def sim_there():
 def refresh():
     m = modem_path()
     s = {'sim': 'absent', 'operator': '', 'bars': 0, 'registered': 'none', 'tech': '', 'airplane': 0,
-         'data': 0, 'data_on': int(os.path.exists(WANT_DATA)), 'ip': '', 'wifi_bars': wifi_bars()}
+         'data': 0, 'data_on': int(os.path.exists(WANT_DATA)), 'ip': '',
+         'wifi_bars': wifi_bars() if screen['on'] else (written or {}).get('wifi_bars', -1)}
     if m:
         state = prop(m, MM + '.Modem', 'State', 0)
         failed_reason = prop(m, MM + '.Modem', 'StateFailedReason', 0)
@@ -208,8 +214,11 @@ def refresh():
         s['operator'] = prop(m, MM + '.Modem.Modem3gpp', 'OperatorName', '') if registered else ''
         techs = prop(m, MM + '.Modem', 'AccessTechnologies', 0)
         s['tech'] = next((name for bit, name in TECH if techs & bit), '') if registered else ''
-    connected, ip = nm_data()
-    s['data'], s['ip'] = int(connected), ip
+    if screen['on'] or not written:
+        connected, ip = nm_data()
+        s['data'], s['ip'] = int(connected), ip
+    else:       # nobody is looking: as it was, and asked again with the screen
+        s['data'], s['ip'] = written['data'], written['ip']
     s.update(call_status())
     return s
 
@@ -539,7 +548,10 @@ def command(line):
         log(f'asked: {line[:40]}')
     try:
         if line in ('screen on', 'screen off'):
-            return
+            screen['on'] = line == 'screen on'
+            if not screen['on']:
+                schedule()
+                return
         if line in ('airplane on', 'airplane off') and m:
             call_dbus(m, MM + '.Modem', 'Enable', '(b)', (line == 'airplane off',))
         elif line in ('data on', 'data off'):
@@ -581,6 +593,7 @@ def command(line):
     except (GLib.Error, OSError, subprocess.TimeoutExpired) as error:
         log(f'{line[:20]}: {getattr(error, "message", error)}')
     tick()
+    schedule()
 
 
 def on_ctl(channel, condition):
@@ -603,6 +616,37 @@ def tick():
     return True
 
 
+def schedule():
+    """The next look, as soon as things are."""
+    if screen['timer']:
+        GLib.source_remove(screen['timer'])
+    busy = screen['on'] or call['path'] or dialing['until'] > time.time() or time.monotonic() < screen['busy']
+    screen['timer'] = GLib.timeout_add_seconds(PERIOD_S if busy else DARK_PERIOD_S, heartbeat)
+
+
+def heartbeat():
+    screen['timer'] = 0
+    tick()
+    schedule()
+    return False
+
+
+def on_signal(*_):
+    """A call, a message or another state of the modem: looked at right away."""
+    screen['busy'] = time.monotonic() + BUSY_S
+    if not screen['soon']:
+        def soon():
+            screen['soon'] = 0
+            return heartbeat_now()
+        screen['soon'] = GLib.timeout_add(100, soon)
+
+
+def heartbeat_now():
+    tick()
+    schedule()
+    return False
+
+
 os.makedirs('/etc/ztoscorenetworking', exist_ok=True)
 os.makedirs(SMS_DIR, exist_ok=True)
 try:
@@ -617,7 +661,10 @@ if not os.path.exists(APN_FILE):
     open(APN_FILE, 'a').close()
 os.chmod(APN_FILE, 0o666)
 GLib.io_add_watch(GLib.IOChannel.unix_new(ctl_fd), GLib.PRIORITY_DEFAULT, GLib.IO_IN, on_ctl)
-GLib.timeout_add_seconds(PERIOD_S, tick)
+for interface, member in (('Modem.Voice', 'CallAdded'), ('Modem.Voice', 'CallDeleted'), ('Call', 'StateChanged'),
+                          ('Modem.Messaging', 'Added'), ('Modem', 'StateChanged')):
+    bus.signal_subscribe(MM, f'{MM}.{interface}', member, None, None, Gio.DBusSignalFlags.NONE, on_signal)
+schedule()
 threading.Thread(target=data_worker, daemon=True).start()
 tick()
 log('up: ModemManager behind ztoscorenetworkingd\'s interface')
