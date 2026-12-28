@@ -34,7 +34,7 @@ orig = dts
 MARK = "/* ztOS: BCM4361 Wi-Fi and Bluetooth */"
 
 # The tree we were written against: SM-G9600's, which the SCV38 shares.
-assert 'compatible = "samsung,crownqltechn", "qcom,sdm845";' in dts
+assert 'compatible = "samsung,crownqltechn", "samsung,starqltechn", "qcom,sdm845";' in dts
 # what the additions refer to
 for label in ("pcie0: pcie@1c00000", "pcie0_phy: phy@1c06000", "uart6: serial@898000",
               "qup_uart6_4pin: qup-uart6-4pin-state", "slpi_mem: slpi@96700000", "qupv3_id_0: geniqup@"):

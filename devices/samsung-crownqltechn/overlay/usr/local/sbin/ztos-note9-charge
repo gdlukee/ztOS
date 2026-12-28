@@ -1,0 +1,161 @@
+#!/usr/bin/python3
+"""How fast the Note9 charges.
+
+The charger chip keeps whatever limit it was left with: 2.1 A into the battery
+when the phone was started on its cable, 0.1 A when it was started without
+(a whole night for 30 %). Nothing in the kernel sets it. This does, each time
+a cable goes in, and turns it down when the battery is warm or cold.
+
+Never above Samsung's own numbers for this phone (stock N9600ZHU9FVH2 device
+tree: a wall charger 1.8 A in and 2.1 A to the battery, a computer 0.5 A;
+1.4 A from 41 degrees, 0.95 A under 15, none from 50 or under 0), and well
+under them where it can be. The chip's own voltage limit (4.35 V) and its own
+protections are not touched.
+
+  ztos-note9-charge            the service
+  ztos-note9-charge --once     says what it would do now, and changes nothing
+"""
+import glob, os, re, sys, time
+
+ROOT = os.environ.get("CHARGE_ROOT", "")	# another / for the test
+PSY = ROOT + "/sys/class/power_supply/"
+CHARGER, BATTERY = PSY + "max77705-charger/", PSY + "max170xx_battery/"
+LOOK_S = 10
+
+# (mA in, mA to the battery)
+WALL, SMALL, COMPUTER = (1500, 1500), (1000, 1000), (500, 500)
+LOWEST = 100		# the least the chip can be set to: it has no "stop" here (see main)
+# From this temperature up, no more than this. Each step is left again 2 degrees under it.
+WARM = ((41.0, 1000), (45.0, 500), (48.0, LOWEST))
+# Under this temperature, no more than this
+COLD = ((15.0, 900), (10.0, 500), (2.0, LOWEST))
+BACK = 2.0
+UNKNOWN = 500		# to the battery, when its temperature cannot be read
+
+
+def read(path, default=""):
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except OSError:
+        return default
+
+
+def temperature():
+    """Degrees, or None. Only trusted when the kernel reads the thermistor
+    itself (without it the gauge repeats what the bootloader once told it)."""
+    if not glob.glob(ROOT + "/sys/bus/iio/devices/iio:device*/in_temp_batt_therm_input"):
+        return None
+    try:
+        t = int(read(BATTERY + "temp")) / 10
+    except ValueError:
+        return None
+    return t if -30 < t < 90 else None
+
+
+def supply(bc):
+    """What the USB chip made of the charger (its BC_STATUS byte)"""
+    if bc is None or not bc & 0x80:
+        return COMPUTER
+    kind, brand = bc & 3, bc >> 3 & 7
+    if brand in (1, 4, 5, 6):		# Samsung 2 A, Apple 2 A and 12 W, 3 A
+        return WALL
+    if brand == 3 or kind == 2:		# Apple 1 A; a computer's charging port
+        return SMALL
+    if brand == 0 and kind == 3:	# D+ and D- joined: a wall charger
+        return WALL
+    return COMPUTER
+
+
+def ceiling(t, last):
+    """The most the battery may take at t degrees. last: the ceiling now, so
+    that it does not go back and forth at a border."""
+    if t is None:
+        return UNKNOWN
+    top = 9999
+    for at, most in WARM:
+        if t >= at or (last is not None and last <= most and t > at - BACK):
+            top = min(top, most)
+    for at, most in COLD:
+        if t < at or (last is not None and last <= most and t < at + BACK):
+            top = min(top, most)
+    return top
+
+
+class Kernel:
+    """The USB chip's word on the charger, from the kernel's log"""
+    def __init__(self):
+        self.bc, self.fd = None, -1
+        try:
+            self.fd = os.open(ROOT + "/dev/kmsg", os.O_RDONLY | os.O_NONBLOCK)
+        except OSError:
+            pass
+
+    def look(self):
+        while self.fd >= 0:
+            try:
+                line = os.read(self.fd, 8192).decode(errors="replace")
+            except BrokenPipeError:	# overwritten meanwhile: from the oldest there is
+                continue
+            except OSError:
+                return self.bc
+            if not line:
+                return self.bc
+            m = "s9p-max77705-muic" in line and re.search(r"BC_STATUS [0-9a-f]{2} -> ([0-9a-f]{2})| bc=([0-9a-f]{2})\(", line)
+            if m:
+                self.bc = int(m[1] or m[2], 16)
+        return self.bc
+
+
+def write(name, ma):
+    now = read(CHARGER + name)
+    if now == str(ma * 1000):
+        return
+    try:
+        with open(CHARGER + name, "w") as f:
+            f.write(str(ma * 1000))
+    except OSError as e:
+        print(f"{name}: {e}", flush=True)
+
+
+def main():
+    once, kernel, last, said, since = "--once" in sys.argv, Kernel(), None, None, 0
+    while True:
+        bc = kernel.look()
+        online = read(CHARGER + "online") == "1"
+        t = temperature()
+        if online:
+            if not since:
+                since = time.monotonic()
+            enter, battery = supply(bc)
+            top = ceiling(t, last)
+            last = top
+            battery = min(battery, top)
+            if top == LOWEST:
+                enter = LOWEST		# less than the phone uses: the battery gets nothing
+            warm = "?" if t is None else f"{t:.0f}"
+            now = (enter, battery)
+            if once:
+                print(f"in {enter} mA, battery {battery} mA (battery at {warm} degrees, charger {bc if bc is None else hex(bc)})")
+                return
+            if now != said:
+                print(f"charging: {enter} mA in, {battery} mA to the battery, at {warm} degrees", flush=True)
+                # less to the battery first, more from the cable last
+                write("constant_charge_current", battery)
+                write("input_current_limit", enter)
+                said = now
+            else:
+                # only the battery's: the chip lowers the other by itself for a weak charger
+                write("constant_charge_current", battery)
+                if top == LOWEST:
+                    write("input_current_limit", enter)
+        else:
+            if once:
+                print("no charger")
+                return
+            last, said, since = None, None, 0
+        time.sleep(LOOK_S if online else 3)
+
+
+if __name__ == "__main__":
+    main()

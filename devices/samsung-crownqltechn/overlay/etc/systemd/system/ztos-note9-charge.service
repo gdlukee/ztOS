@@ -1,0 +1,14 @@
+[Unit]
+Description=Note9: how fast it charges, by the charger and the battery's temperature
+
+[Service]
+ExecStart=/usr/local/sbin/ztos-note9-charge
+Restart=always
+RestartSec=5
+MemoryMax=32M
+ProtectSystem=strict
+ProtectHome=yes
+PrivateNetwork=yes
+
+[Install]
+WantedBy=multi-user.target

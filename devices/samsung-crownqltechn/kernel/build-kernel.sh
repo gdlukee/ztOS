@@ -53,6 +53,7 @@ python3 "$HERE/patch-panel-backlight.py" "$SRC"
 python3 "$HERE/patch-max98512.py" "$SRC"
 python3 "$HERE/patch-wcd934x.py" "$SRC"
 python3 "$HERE/patch-dts.py" "$SRC"
+python3 "$HERE/patch-battery-temp.py" "$SRC"
 # Bring-up only, never for a release: ZTOS_REGMAP_WRITE=1 makes every regmap
 # debugfs "registers" file writable (echo "REG VALUE" > it), to try codec and
 # amplifier settings live
