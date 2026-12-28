@@ -529,6 +529,7 @@ enum touch_role {
 	ROLE_COVER,	/* on landscape Start's cover-flow (or its icon rail) */
 	ROLE_DIVIDER,	/* the split's divider, dragged */
 	ROLE_POWER,	/* on a button of the power menu */
+	ROLE_BANNER,	/* on the volume's banner (index 0) or a notification's (1) */
 	ROLE_DESK_DIV,	/* Desktop Mode: a divider between columns, dragged or clicked */
 };
 
@@ -4366,8 +4367,12 @@ static void config_keep(const char *key, int value) {
 #define BL_LAND_MS	20	/* the panel takes a level at its next frame */
 /* BL_TABLE: the S9 with its L* brightness table loaded (ztos-panel-bl,
  * kernel/s9p-bl-table.py): 512 even steps of AOR, walked by the ramp below.
- * BL_S9: the S9 without it, four AOR levels and the rest darkened. */
+ * Also the Snapdragon phones with this panel ("aor-levels" in ztOSIAL): their
+ * driver shows every level it is given, and bl_aor_map picks the right one.
+ * BL_S9: the S9 without either, four AOR levels and the rest darkened. (There
+ * the panel and the picture change a moment apart: a flicker at each band.) */
 enum bl_mode { BL_NONE, BL_S9, BL_CTL, BL_TABLE };
+#include "s9p-aor.h"
 #define BL_TABLE_MARK	"/run/ztos-panel-bl"	/* written once the table is in */
 
 static struct {
@@ -4427,7 +4432,31 @@ static float ramp_dark_for(double l) {
 	return 1.0f - (float)pow(lstar_to_y(l) / lstar_to_y(BL_L_FLOOR), 1.0 / 2.2);
 }
 
+/* "aor-levels": for each step of L*, the panel's level nearest to its light */
+static bool bl_aor;
+static short bl_aor_map[AOR_LEVELS];
+
+static void bl_aor_init(void) {
+	const double full = AOR_LINES - s9p_aor[AOR_LEVELS - 1];
+	for (int i = 0; i < AOR_LEVELS; i++) {
+		double l = BL_L_FLOOR + (100.0 - BL_L_FLOOR) * i / (AOR_LEVELS - 1);
+		double want = AOR_LINES - full * lstar_to_y(l), best = 1e9;
+		for (int k = 0; k < AOR_LEVELS; k++) {
+			double off = fabs(s9p_aor[k] - want);
+			if (off < best) {
+				best = off;
+				bl_aor_map[i] = (short)k;
+			}
+		}
+	}
+	bl_aor = true;
+}
+
 static int ramp_level_for(double l) {
+	if (bl_aor) {
+		int i = (int)lround((l - BL_L_FLOOR) / (100.0 - BL_L_FLOOR) * (AOR_LEVELS - 1));
+		return bl_aor_map[i < 0 ? 0 : i >= AOR_LEVELS ? AOR_LEVELS - 1 : i];
+	}
 	if (l <= BL_L_FLOOR) return 0;
 	int level = (int)lround((l - BL_L_FLOOR) / (100.0 - BL_L_FLOOR) * bl.max);
 	return level > bl.max ? bl.max : level;
@@ -4659,7 +4688,7 @@ static void backlight_init(struct zt_server *server) {
 		wlr_log(WLR_INFO, "backlight: none (nested, the desktop's own is left alone)");
 		return;
 	}
-	bool has_device = false, is_s9 = false;
+	bool has_device = false, is_s9 = false, all_levels = false;
 #ifdef HAVE_ZTOS_IAL
 	/* ztOSIAL's Display1 names the panel and how to drive it: "table" and
 	 * "aor" are the S9 panel's own ways below (BL_TABLE, BL_S9), "linear" any
@@ -4669,7 +4698,8 @@ static void backlight_init(struct zt_server *server) {
 		ztos_ial_get_string(NULL, "Display1", "Mode", mode, sizeof(mode));
 		snprintf(bl.path, sizeof(bl.path), "%s/brightness", node);
 		has_device = access(bl.path, F_OK) == 0;
-		is_s9 = has_device && (!strcmp(mode, "table") || !strcmp(mode, "aor"));
+		all_levels = has_device && !strcmp(mode, "aor-levels");
+		is_s9 = has_device && (!strcmp(mode, "table") || !strcmp(mode, "aor") || all_levels);
 		wlr_log(WLR_INFO, "backlight: %s, %s (ztOSIAL)", node, mode[0] ? mode : "linear");
 	}
 #endif
@@ -4700,6 +4730,9 @@ static void backlight_init(struct zt_server *server) {
 		} else if (bl.max > 0 && bl.fd >= 0) {
 			if (access(BL_TABLE_MARK, F_OK) == 0) {
 				bl.mode = BL_TABLE;	/* before the thread, which reads it */
+			} else if (all_levels && bl.max == AOR_LEVELS - 1) {
+				bl_aor_init();
+				bl.mode = BL_TABLE;
 			}
 			backlight_start_thread();
 		}
@@ -17682,6 +17715,101 @@ static void pc_touch_up(struct zt_server *server, struct touch_point *p, bool ca
 	draw_pc(server);
 }
 
+/* A finger that starts to pull the action centre down */
+static void shade_pull_begin(struct zt_server *server, struct touch_point *p) {
+	/* pulling it down, from the status bar on the glass: bring its
+	 * contents up to date once, now */
+	p->role = ROLE_SHADE;
+	p->index = -1;
+	p->on_list = false;
+	p->axis = 0;
+	p->holding = false;
+	p->scroll0 = server->shade_h;
+	if (server->shade_h < 1.0f) {
+		server->note_scroll = 0;	/* it opens at the newest */
+		server->note_v = 0;
+	}
+	p->down_ms = now_ms();
+	server->shade_wifi = wifi_up();
+	modem_read(server);
+	server->shade_airplane = server->cell_airplane;
+	/* the panel again only if what it shows has changed since it was
+	 * last drawn (every change draws it at once anyway): painting it
+	 * here made the pull's first frame 44-99 ms (2026-11-22) */
+	if (server->shade_layer.tex && (server->shade_sig == shade_panel_sig(server) ||
+			(server->shade_row && server->peek_sig == shade_panel_sig(server) && !retro_on(server) &&
+			server->shade_sig_rest == shade_panel_sig_gen(server, 0)))) {
+		/* (or the panel with the row over it, both as they are now) */
+		draw_shade_tiles(server);
+		notes_build(server);
+	} else if (server->shade_sig_rest == shade_panel_sig_gen(server, 0) && server->shade_layer.tex &&
+			!retro_on(server)) {
+		/* only the status row has changed (the data arrows come and go
+		 * all through a chat's traffic): that row alone, over the
+		 * panel's, as while an icon moves (shade_row); the panel
+		 * itself drawn again once the pull is over. Drawn here whole,
+		 * the pull's first frame took 45-65 ms (2026-11-22) */
+		draw_shade_tiles(server);
+		notes_build(server);
+		shade_row_paint(server);
+		server->shade_row_only = true;
+		if (!server->shade_later) {
+			server->shade_later = wl_event_loop_add_timer(server->loop, shade_later_fired, server);
+		}
+		if (server->shade_later) wl_event_source_timer_update(server->shade_later, 1200);
+	} else {
+		wlr_log(WLR_INFO, "shade: drawn whole at the pull (tex %u, row sig %s, rest sig %s)",
+			server->shade_layer.tex, server->shade_sig == shade_panel_sig(server) ? "same" : "changed",
+			server->shade_sig_rest == shade_panel_sig_gen(server, 0) ? "same" : "changed");
+		draw_shade(server);
+	}
+}
+
+/* The volume's banner touched and let go: its buttons work the player and
+ * the output. */
+static void volume_tap(struct zt_server *server, double x, double y) {
+	if (server->media && y >= VOLUME_H && y < VOLUME_H + MEDIA_H) {
+		/* (the banner spans the apps' area: draw_volume) */
+		double bw = 46, bx = area_w(server) - 16 - 3 * bw, bxv = x - area_x(server);
+		int k = bxv < bx ? -1 : (int)((bxv - bx) / bw);
+		if (k >= 0 && k <= 2) {
+			static const char *const what[] = { "previous", "play-pause", "next" };
+			hap(server, HAP_TAP, HG_SYSTEM);
+			run_detached("playerctl", what[k], NULL, NULL);
+			if (k == 1) {
+				server->media_playing = !server->media_playing;	/* until it says so itself */
+				draw_volume(server);
+				damage(server);
+			}
+		}
+	}
+	if (y >= banner_h(server) - OUTPUT_H) {
+		/* the output row: on to the next one */
+		hap(server, HAP_TAP, HG_SYSTEM);
+		output_next(server);
+		draw_volume(server);
+		damage(server);
+	}
+}
+
+static unsigned banner_nid;	/* the notification under that finger, if a tap opens it */
+
+/* A finger on a banner that turned out to pull: the banner goes, and the
+ * action centre comes down with the finger as it would from the status bar. */
+static bool banner_pull(struct zt_server *server, struct touch_point *p) {
+	double dy = p->py - p->py0;
+	if (server->locked || server->shade_open || server->switcher || dy <= fabs(p->px - p->px0) ||
+			(server->orient != 0 && p->py0 > STATUS_H + 12)) {
+		return false;
+	}
+	wl_event_source_timer_update(server->volume_timer, 0);
+	wl_event_source_timer_update(server->toast_timer, 0);
+	if (p->index == 0) volume_hide(server);
+	else toast_hide(server);
+	shade_pull_begin(server, p);
+	return true;
+}
+
 static void touch_begin(struct zt_server *server, int32_t id, double px, double py, uint32_t time) {
 	double x, y;
 	if (prox_touch_blocked(server)) {
@@ -17862,43 +17990,18 @@ static void touch_begin(struct zt_server *server, int32_t id, double px, double 
 	 * keep their own touches) */
 	bool in_area = server->orient == 0 || (x >= area_x(server) && x < area_x(server) + area_w(server));
 	if (server->volume_y > -10.0f && y < banner_h(server) && !server->locked && in_area) {
-		/* the volume banner: its three buttons work the player */
-		if (server->media && y >= VOLUME_H && y < VOLUME_H + MEDIA_H) {
-			/* (the banner spans the apps' area: draw_volume) */
-			double bw = 46, bx = area_w(server) - 16 - 3 * bw, bxv = x - area_x(server);
-			int k = bxv < bx ? -1 : (int)((bxv - bx) / bw);
-			if (k >= 0 && k <= 2) {
-				static const char *const what[] = { "previous", "play-pause", "next" };
-				hap(server, HAP_TAP, HG_SYSTEM);
-				run_detached("playerctl", what[k], NULL, NULL);
-				if (k == 1) {
-					server->media_playing = !server->media_playing;	/* until it says so itself */
-					draw_volume(server);
-					damage(server);
-				}
-			}
-		}
-		if (y >= banner_h(server) - OUTPUT_H) {
-			/* the output row: on to the next one */
-			hap(server, HAP_TAP, HG_SYSTEM);
-			output_next(server);
-			draw_volume(server);
-			damage(server);
-		}
+		/* what it does, once the finger lifts: it may be pulling the panel */
 		wl_event_source_timer_update(server->volume_timer, 4000);
-		p->role = ROLE_NONE;
+		p->role = ROLE_BANNER;
+		p->index = 0;
 		return;
 	}
 	if (server->toast_y > 0.5f && y < TOAST_H && in_area) {
 		/* a finger on a notification's banner puts it away, and opens it
 		 * if its sender can (behind the lock, it stays in the list) */
-		if (!g_sys_toast[0] && !server->locked && server->n_notes > 0 && server->notes[0].nid) {
-			note_invoke(server->notes[0].nid);
-			note_remove(server, 0);
-		}
-		wl_event_source_timer_update(server->toast_timer, 0);
-		toast_hide(server);
-		p->role = ROLE_NONE;
+		banner_nid = !g_sys_toast[0] && !server->locked && server->n_notes > 0 ? server->notes[0].nid : 0;
+		p->role = ROLE_BANNER;
+		p->index = 1;
 		return;
 	}
 	if (server->call_over_lock && server->shown && server->shown->mapped &&
@@ -17999,52 +18102,7 @@ static void touch_begin(struct zt_server *server, int32_t id, double px, double 
 		return;
 	}
 	if (!server->shade_open && py <= STATUS_H + 12) {
-		/* pulling it down, from the status bar on the glass: bring its
-		 * contents up to date once, now */
-		p->role = ROLE_SHADE;
-		p->index = -1;
-		p->on_list = false;
-		p->axis = 0;
-		p->holding = false;
-		p->scroll0 = server->shade_h;
-		if (server->shade_h < 1.0f) {
-			server->note_scroll = 0;	/* it opens at the newest */
-			server->note_v = 0;
-		}
-		p->down_ms = now_ms();
-		server->shade_wifi = wifi_up();
-		modem_read(server);
-		server->shade_airplane = server->cell_airplane;
-		/* the panel again only if what it shows has changed since it was
-		 * last drawn (every change draws it at once anyway): painting it
-		 * here made the pull's first frame 44-99 ms (2026-11-22) */
-		if (server->shade_layer.tex && (server->shade_sig == shade_panel_sig(server) ||
-				(server->shade_row && server->peek_sig == shade_panel_sig(server) && !retro_on(server) &&
-				server->shade_sig_rest == shade_panel_sig_gen(server, 0)))) {
-			/* (or the panel with the row over it, both as they are now) */
-			draw_shade_tiles(server);
-			notes_build(server);
-		} else if (server->shade_sig_rest == shade_panel_sig_gen(server, 0) && server->shade_layer.tex &&
-				!retro_on(server)) {
-			/* only the status row has changed (the data arrows come and go
-			 * all through a chat's traffic): that row alone, over the
-			 * panel's, as while an icon moves (shade_row); the panel
-			 * itself drawn again once the pull is over. Drawn here whole,
-			 * the pull's first frame took 45-65 ms (2026-11-22) */
-			draw_shade_tiles(server);
-			notes_build(server);
-			shade_row_paint(server);
-			server->shade_row_only = true;
-			if (!server->shade_later) {
-				server->shade_later = wl_event_loop_add_timer(server->loop, shade_later_fired, server);
-			}
-			if (server->shade_later) wl_event_source_timer_update(server->shade_later, 1200);
-		} else {
-			wlr_log(WLR_INFO, "shade: drawn whole at the pull (tex %u, row sig %s, rest sig %s)",
-				server->shade_layer.tex, server->shade_sig == shade_panel_sig(server) ? "same" : "changed",
-				server->shade_sig_rest == shade_panel_sig_gen(server, 0) ? "same" : "changed");
-			draw_shade(server);
-		}
+		shade_pull_begin(server, p);
 		/* resting on it instead of pulling: the second line only */
 		wl_event_source_timer_update(server->long_press_timer, PEEK_HOLD_MS);
 		return;
@@ -18302,6 +18360,14 @@ static void touch_update(struct zt_server *server, int32_t id, double px, double
 		 * stalls the SoC for a frame (see motion_lease) */
 		motion_lease(now_ms() + 300);
 		server->drag_until = now_ms() + 100;
+	}
+	if (p->role == ROLE_BANNER && p->moved && p->index >= 0 && !banner_pull(server, p)) {
+		/* swept aside or up */
+		wl_event_source_timer_update(server->volume_timer, 0);
+		wl_event_source_timer_update(server->toast_timer, 0);
+		if (p->index == 0) volume_hide(server);
+		else toast_hide(server);
+		p->index = -1;
 	}
 	switch (p->role) {
 	case ROLE_POWER:
@@ -18670,6 +18736,25 @@ static void touch_end(struct zt_server *server, int32_t id, uint32_t time, bool 
 		return;
 	}
 	switch (p->role) {
+	case ROLE_BANNER:
+		if (cancelled || p->moved) break;
+		if (p->index == 0) {
+			if (server->volume_y > -10.0f) {
+				volume_tap(server, p->x0, p->y0);
+				wl_event_source_timer_update(server->volume_timer, 4000);
+			}
+		} else {
+			for (int i = 0; banner_nid && !server->locked && i < server->n_notes; i++) {
+				if (server->notes[i].nid == banner_nid) {
+					note_invoke(banner_nid);
+					note_remove(server, i);
+					break;
+				}
+			}
+			wl_event_source_timer_update(server->toast_timer, 0);
+			toast_hide(server);
+		}
+		break;
 	case ROLE_POWER:
 		if (!cancelled && power_button_at(server, p->x, p->y) == p->index) {
 			const char *label[4], *act[4];
@@ -20516,8 +20601,10 @@ static void ctl_command(struct zt_server *server, char *line) {
 		dialog_show(server, f[0], f[1], b1, a1, b2, a2);
 	} else if (strncmp(line, "wifi_suspend on", 15) == 0) {
 		server->wifi_suspend = true;
+		perf_tell("wifisleep on\n");
 	} else if (strncmp(line, "wifi_suspend off", 16) == 0) {
 		server->wifi_suspend = false;
+		perf_tell("wifisleep off\n");
 	} else if (strcmp(line, "orient auto") == 0) {
 		/* the test override off: the sensor's orientation counts again (with
 		 * the `rotation` switch on), and upright without it */
@@ -26375,6 +26462,8 @@ int main(int argc, char *argv[]) {
 		 * said off, and zrnperfd (and sensord's auto brightness after it)
 		 * would believe that until the next time the screen changes */
 		perf_tell("screen on\n");
+		/* "Suspend Wi-Fi on sleep" is its business too: it has a timer for that */
+		perf_tell(server.wifi_suspend ? "wifisleep on\n" : "wifisleep off\n");
 	}
 	server.clock_timer = wl_event_loop_add_timer(server.loop, clock_tick, &server);
 	clock_tick(&server);

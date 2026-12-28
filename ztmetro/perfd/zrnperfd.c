@@ -219,14 +219,16 @@ static bool deepsleep = true, screen_on = true;
  * this is the radio entirely, and it is worth about 70 mA when nothing asks
  * for the network (measured, power/README.md). The screen or a charger brings
  * it back. The modem is never switched off: a phone that stops receiving
- * while it sleeps is not a phone. */
+ * while it sleeps is not a phone. Only while "Suspend Wi-Fi on sleep" is on,
+ * once a shell has said which ("wifisleep on|off"): messages that come over
+ * Wi-Fi wait for as long as it is off. */
 /* tickle mode on battery, plugged in, and in power saver */
 static enum tickle_mode tickle_when[3] = { TICKLE_MODERATE, TICKLE_NOMINAL, TICKLE_HIGH };
 static const char *const conditions[3] = { "battery", "charging", "saver" };
 static bool plugged;
 
 /* the Wi-Fi radio asleep, and when it may go to sleep (0: the timer is off) */
-static bool wifi_asleep;
+static bool wifi_asleep, wifi_sleeps = true;
 static long wifi_sleep_at;
 #define WIFI_SLEEP_MS	300000
 
@@ -1459,6 +1461,7 @@ static void save(void) {
 	if (f) {
 		fprintf(f, "profile %s\ndeepsleep %s\n", names[profile], deepsleep ? "on" : "off");
 		fprintf(f, "ib %s\n", ib_names[ib_mode]);
+		fprintf(f, "wifisleep %s\n", wifi_sleeps ? "on" : "off");
 		fprintf(f, "ib engine %s\n", ibnet_using_score() ? "score" : "cpu");
 		for (int c = 0; c < 3; c++) {
 			fprintf(f, "tickle %s %s\n", conditions[c], tickle_names[tickle_when[c]]);
@@ -1505,6 +1508,12 @@ static int command(char *line, bool persist) {
 		}
 		tickle_focus(pid, extra[0] ? extra : "?");
 		return waydroid_front != was_waydroid ? 2 : 1;	/* 2: Android's cores follow it */
+	}
+	if (strcmp(what, "wifisleep") == 0) {
+		wifi_sleeps = strcmp(value, "off") != 0;
+		if (!wifi_sleeps && wifi_asleep) wifi_radio(true);
+		if (persist) save();
+		return 1;
 	}
 	if (strcmp(what, "policy") == 0) {
 		pid_t pid = atoi(value);
@@ -1674,7 +1683,7 @@ int main(void) {
 	plugged = read_plugged();
 	tickle_init();
 	tickle_screen(screen_on);
-	if (wifi_asleep && (screen_on || plugged)) {
+	if (wifi_asleep && (screen_on || plugged || !wifi_sleeps)) {
 		wifi_radio(true);
 	} else if (!screen_on && !plugged && !wifi_asleep) {
 		wifi_sleep_at = boost_ms();
@@ -1719,7 +1728,7 @@ int main(void) {
 			wait = 2000;	/* the touchscreen's retry */
 		}
 		/* A screen-off loop may otherwise poll forever with no events. */
-		if (!tickle_background_count() && wifi_sleep_at && !wifi_asleep && !screen_on && !plugged) {
+		if (wifi_sleeps && !tickle_background_count() && wifi_sleep_at && !wifi_asleep && !screen_on && !plugged) {
 			long left = WIFI_SLEEP_MS - (boost_ms() - wifi_sleep_at);
 			if (left < 1) {
 				left = 1000; /* bound retries if NetworkManager rejects a change */
@@ -1837,7 +1846,7 @@ int main(void) {
 			last_sampled = sampled_at;
 		}
 		/* the radio's time is up: screen off and on battery for five minutes */
-		if (!tickle_background_count() && wifi_sleep_at && !wifi_asleep && !screen_on && !plugged &&
+		if (wifi_sleeps && !tickle_background_count() && wifi_sleep_at && !wifi_asleep && !screen_on && !plugged &&
 				boost_ms() - wifi_sleep_at >= WIFI_SLEEP_MS) {
 			wifi_radio(false);
 			changed = 1;

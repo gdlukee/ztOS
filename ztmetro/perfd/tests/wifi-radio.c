@@ -63,6 +63,13 @@ int main(void) {
 	command_result = 0;
 	wifi_radio(true);
 	assert(!wifi_asleep && commands == 4);
+
+	/* "Suspend Wi-Fi on sleep" off: a sleeping radio comes back, and stays. */
+	char off[] = "wifisleep off", on[] = "wifisleep on";
+	wifi_radio(false);
+	assert(wifi_asleep && commands == 5);
+	assert(command(off, false) == 1 && !wifi_sleeps && !wifi_asleep && commands == 6);
+	assert(command(on, false) == 1 && wifi_sleeps && commands == 6);
 	puts("Wi-Fi radio ownership and failure handling passed");
 	return 0;
 }
