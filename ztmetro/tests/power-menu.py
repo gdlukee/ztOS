@@ -108,11 +108,27 @@ W = int(os.environ.get("MIDDLE", "180"))
 rows = [140, 192, 244, 296]
 tell(f"tap {W} {rows[3]}"); time.sleep(.6); check("cancel asks for nothing", asked() == [])
 tell(f"tap {W} {rows[0]}"); time.sleep(.6); check("and the menu is gone", asked() == [])
+def slide(a, b):
+    tell(f"down 3 {W} {a}"); [tell(f"move 3 {W} {a + (b - a) * k // 8}") for k in range(1, 9)]; time.sleep(.15); tell("up 3")
 RECOVERY = ["busctl --system call org.freedesktop.login1 /org/freedesktop/login1 "
             "org.freedesktop.login1.Manager SetRebootParameter s recovery", "reboot"]
 for i, want in enumerate((["poweroff"], ["reboot"], RECOVERY)):
     n = len(asked())
     key(1000); time.sleep(.6); tell(f"tap {W} {rows[i]}"); time.sleep(.6)
+    if i == 0:	# power off: a curtain to slide down, which is what asks
+        time.sleep(.4); picture("curtain", lambda: None)
+        check("power off: the curtain comes down, nothing asked for", asked()[n:] == [])
+        key(150); time.sleep(.7); check("the power key puts it away, the screen stays on", asked()[n:] == [] and screen() == "on")
+        key(1000); time.sleep(.6); tell(f"tap {W} {rows[0]}"); time.sleep(.8)
+        slide(300, 340); time.sleep(.6); check("a short slide: it stays", asked()[n:] == [])
+        slide(300, 60); time.sleep(.8); check("pushed back up: gone", asked()[n:] == [])
+        tell(f"tap {W} 600"); slide(300, 650); time.sleep(2); check("nothing to slide after that", asked()[n:] == [])
+        tell("nav back"); time.sleep(.5)
+        key(1000); time.sleep(.6); tell(f"tap {W} {rows[0]}"); time.sleep(.8)
+        slide(250, 640); time.sleep(.9); picture("goodbye", lambda: None); time.sleep(1.5)
+        check("asked for once", asked()[n:] == ["poweroff"])
+        tell(f"powerkey down"); time.sleep(.1); tell("powerkey up"); time.sleep(.5); check("goodbye: the power key does nothing", screen() == "on")
+        time.sleep(20); check("the phone did not go off: not stuck there", "did not shut down" in text())
     check(f"button {i + 1} asks for: {want[-1]}{' (recovery)' * (len(want) - 1)}", asked()[n:] == want)
 n = len(asked())
 key(1000); time.sleep(.8); picture("pressed", lambda: tell(f"down 7 {W} {rows[1]}")); check("a finger down asks for nothing yet", asked()[n:] == [])
