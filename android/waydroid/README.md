@@ -69,6 +69,14 @@ The config advertises only `arm64-v8a` and an empty 32-bit application ABI list.
 32-bit vendor native services and their libraries remain: they do not require a
 32-bit Java zygote. Applications containing only 32-bit native code cannot run.
 
+An Android that was started before it was stripped keeps WebView on record as a
+32-bit app (`dumpsys package com.android.webview`: `primaryCpuAbi=armeabi-v7a`).
+Its processes then never start ("Error connecting to webview zygote") and apps
+stay empty wherever they show a web page, as Proton Mail does a message. A new
+build fingerprint does not make Android look again; installing the image's own
+`/system/product/app/webview/webview.apk` over it does, and it stays that way:
+`ztos-waydroid-recover install` with the file in `~/.local/share/ztos/android/apks`.
+
 HOME was resolved before stripping:
 `com.android.launcher3/.uioverrides.QuickstepLauncher`. Launcher3 is retained.
 `MmsService` is deliberately retained because of telephony dependencies. All other
