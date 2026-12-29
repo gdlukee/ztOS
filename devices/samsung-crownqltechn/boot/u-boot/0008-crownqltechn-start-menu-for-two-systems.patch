@@ -1,7 +1,8 @@
 A start menu for the Galaxy Note9: ztOS or Android.
 
 Two commands for a boot image that holds both systems (dualboot/note9-pack
-makes it): pickos checks both and shows the menu, androidargs hands Android
+makes it): pickos checks both and shows the menu, which also goes to recovery
+and to Download mode; androidargs hands Android
 the options it would have had from Samsung's bootloader. An image with ztOS
 alone never calls them. The logo is U-Boot's own (CC-BY-SA-4.0),
 the letters are Adwaita Mono (OFL-1.1).
@@ -21,13 +22,16 @@ new file mode 100644
 index 00000000..d383b675
 --- /dev/null
 +++ b/board/samsung/starqltechn/dualboot.c
-@@ -0,0 +1,314 @@
+@@ -0,0 +1,405 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
-+ * Two systems in one boot image: the Galaxy Note9's start menu.
++ * the Galaxy Note9's start menu, for two systems in one boot image
 + *
 + *   pickos SECONDS     menu; the Volume keys move, Power chooses. Sets
-+ *                      ${os} to "ztos" (also when the time runs out) or "android"
++ *                      ${os} to "ztos" (also when the time runs out) or "android",
++ *                      or restarts into recovery or Samsung's Download mode.
++ *                      if the charger turned the phone on, it picks Android
++ *                      by itself, since that has the charging screen
 + *   androidargs FIT    makes ${bootargs} what Samsung's bootloader would have
 + *                      given Android: the device tree's own options, then the
 + *                      boot image's and the bootloader's (both in its fdt)
@@ -43,6 +47,8 @@ index 00000000..d383b675
 +#include <time.h>
 +#include <version.h>
 +#include <video.h>
++#include <asm/io.h>
++#include <power/pmic.h>
 +#include <u-boot/sha1.h>
 +#include <asm/gpio.h>
 +#include <linux/delay.h>
@@ -95,9 +101,14 @@ index 00000000..d383b675
 +	return node < 0 ? NULL : fdt_getprop(fdt, node, name, NULL);
 +}
 +
-+static const char * const names[] = { "ztOS", "Android" };
++static const char * const names[] = { "ztOS", "Android", "Recovery", "Download mode" };
 +static const char * const picks[] = { "ztos", "android" };
 +static const char * const parts[] = { "/configurations/standard", "/configurations/android" };
++#define SYSTEMS	ARRAY_SIZE(picks)
++/* the rest are restarts: Samsung's bootloader reads these from the power chip */
++static const u8 reasons[] = { 0x01, 0x15 };
++/* each system has a second line with its kernel version */
++#define ROWS	(ARRAY_SIZE(names) + SYSTEMS)
 +
 +/* one line of a terminal, 55 letters wide */
 +static void line(struct video_priv *v, int row, u32 c, const char *s)
@@ -164,17 +175,24 @@ index 00000000..d383b675
 +	{ "/images/android-kernel", "/images/android-fdt", "/images/android-initrd" },
 +};
 +
-+/* What can differ from one start to the next; returns the next free row */
-+static int messages(struct udevice *vid, const void *fit)
++/* what Samsung's bootloader gives Android */
++static const char *abl_args(void)
 +{
 +	ulong abl = env_get_hex("prevbl_fdt_addr", 0);
-+	const char *given = abl ? option(map_sysmem(abl, 0), "/chosen", "bootargs") : NULL;
++
++	return abl ? option(map_sysmem(abl, 0), "/chosen", "bootargs") : NULL;
++}
++
++/* the lines that can change between starts; returns the next free row */
++static int messages(struct udevice *vid, const void *fit)
++{
++	const char *given = abl_args();
 +	const char *temp = given ? strstr(given, "batt_temp=") : NULL;
 +	int i, j, row = 2;
 +	char s[40];
 +
 +	if (fit && !fdt_check_header(fit)) {
-+		/* U-Boot itself is the rest: less than half a megabyte */
++		/* plus U-Boot itself, less than half a megabyte */
 +		snprintf(s, sizeof(s), "%lu of 64 MB", ((ulong)fdt_totalsize(fit) + 0xc0000) >> 20);
 +		message(vid, &row, GREEN, " ok ", "image", s);
 +	}
@@ -185,7 +203,7 @@ index 00000000..d383b675
 +		snprintf(s, sizeof(s), "%d.%d C", t / 10, t % 10);
 +		message(vid, &row, t < 450 ? GREEN : AMBER, t < 450 ? " ok " : "warm", "battery", s);
 +	}
-+	for (i = 0; fit && i < ARRAY_SIZE(names); i++) {
++	for (i = 0; fit && i < SYSTEMS; i++) {
 +		long all = 0;
 +
 +		for (j = 0; j < 3 && all >= 0; j++) {
@@ -204,24 +222,31 @@ index 00000000..d383b675
 +	return row + 1;
 +}
 +
-+static void draw(struct udevice *dev, const void *fit, int row, int at, int left)
++static void draw(struct udevice *dev, const void *fit, int row, int at, int left, int home)
 +{
 +	struct video_priv *v = dev_get_uclass_priv(dev);
 +	char s[56];
 +	int i;
 +
-+	box(v, 0, 160 + row * 60, v->xsize, 8 * 60, BLACK);
++	box(v, 0, 160 + row * 60, v->xsize, (ROWS + 3) * 60, BLACK);
 +	for (i = 0; i < ARRAY_SIZE(names); i++) {
-+		const char *kernel = fit ? option(fit, parts[i], "kernel-version") : NULL;
++		const char *what;
 +
 +		snprintf(s, sizeof(s), "%c %d. %s", i == at ? '>' : ' ', i + 1, names[i]);
 +		line(v, row++, i == at ? GREEN : WHITE, s);
-+		snprintf(s, sizeof(s), "     %s", kernel ? kernel : "");
++		if (i >= SYSTEMS)
++			continue;
++		what = fit ? option(fit, parts[i], "kernel-version") : NULL;
++		snprintf(s, sizeof(s), "     %s", what ? what : "");
 +		line(v, row++, GREY, s);
 +	}
 +	row++;
 +	line(v, row++, GREY, "[Volume] move   [Power] start");
-+	snprintf(s, sizeof(s), "Starting %s in %ds_", names[at], left);
++	/* recovery and Download mode need Power, so the timer never picks them */
++	if (home && (at == home || at >= SYSTEMS))
++		snprintf(s, sizeof(s), "Charging screen in %ds_", left);
++	else
++		snprintf(s, sizeof(s), "Starting %s in %ds_", names[at < SYSTEMS ? at : home], left);
 +	line(v, row++, WHITE, s);
 +	video_sync(dev, true);
 +}
@@ -231,11 +256,65 @@ index 00000000..d383b675
 +static bool held(struct udevice *pon, struct udevice *gpios, int key)
 +{
 +	if (key == UP)
-+		/* PMIC GPIO 6, low when pressed, already set up by Samsung's bootloader:
-+		 * only read. Were it not, it would look held for good and never count. */
++		/* PMIC GPIO 6, low when pressed. Samsung's bootloader sets it up, so
++		 * only read it (if it didn't, the key would just seem stuck) */
 +		return gpios && gpio_get_ops(gpios)->get_value(gpios, 5) == 0;
 +
 +	return pon && gpio_get_ops(pon)->get_value(pon, key) == 1;
++}
++
++#define ARB_MAP		0xc440900	/* which peripheral each channel is for */
++#define ARB_OWNER	0xc40a700	/* and who may write through it */
++#define ARB_WRITE	0xc600000
++#define ARB_CHANNELS	512
++#define PON_SPARE	0x88f
++
++/*
++ * writes one byte to the power chip, the way Linux's spmi-pmic-arb does.
++ * U-Boot's own spmi-msm.c can read here, but it writes to the wrong channel
++ * on this version of the arbiter, and one byte too many
++ */
++static int power_write(u16 reg, u8 val)
++{
++	ulong at = 0;
++	int i;
++
++	for (i = 0; i < ARB_CHANNELS; i++) {
++		u32 map = readl((ulong)ARB_MAP + 4 * i);
++
++		if (map && (map >> 8 & 0xfff) == reg >> 8 &&
++		    !(readl((ulong)ARB_OWNER + 4 * i) & 7))
++			at = (ulong)ARB_WRITE + 0x10000 * i;
++	}
++	if (!at)
++		return -ENODEV;
++	writel(val, at + 0x10);
++	writel((reg & 0xff) << 4, at);
++	for (i = 0; i < 1000; i++) {
++		u32 status = readl(at + 8);
++
++		if (status)
++			return status == 1 ? 0 : -EIO;
++		udelay(10);
++	}
++
++	return -ETIMEDOUT;
++}
++
++/* only returns if it failed */
++static void restart_into(struct udevice *pon, u8 reason)
++{
++	struct udevice *pmic = pon ? dev_get_parent(pon) : NULL;
++	int old = pmic ? pmic_reg_read(pmic, PON_SPARE) : -1, new;
++
++	if (old < 0)
++		return;
++	new = (old & 1) | reason << 1;
++	if (power_write(PON_SPARE, new) || pmic_reg_read(pmic, PON_SPARE) != new) {
++		power_write(PON_SPARE, old);
++		return;
++	}
++	reset_cpu();
 +}
 +
 +static int do_pickos(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
@@ -244,8 +323,11 @@ index 00000000..d383b675
 +	ulong addr = env_get_hex("prevbl_initrd_start_addr", 0);
 +	const void *fit = addr ? map_sysmem(addr, 0) : NULL;
 +	struct udevice *vid = NULL, *pon = NULL, *gpios = NULL;
-+	int at = 0, shown = -1, left, row, i;
-+	/* a button still held from switching on counts only once let go */
++	const char *given = abl_args();
++	/* the phone was off and got plugged in */
++	int home = given && strstr(given, "androidboot.mode=charger") ? 1 : 0;
++	int at = home, shown = -1, left, row, i;
++	/* ignore a button still held from turning the phone on */
 +	bool was[KEYS] = { true, true, true };
 +	ulong start;
 +
@@ -272,13 +354,24 @@ index 00000000..d383b675
 +
 +		for (i = 0; i < KEYS; i++)
 +			now[i] = held(pon, gpios, i);
-+		if (now[POWER] && !was[POWER])
-+			break;
++		if (now[POWER] && !was[POWER]) {
++			if (at < SYSTEMS)
++				break;
++			restart_into(pon, reasons[at - SYSTEMS]);
++			if (vid) {
++				struct video_priv *v = dev_get_uclass_priv(vid);
++
++				line(v, row + ROWS + 3, RED, "That did not work.");
++				video_sync(vid, true);
++			}
++			at = home;
++			moved = true;
++		}
 +		if (now[DOWN] && !was[DOWN]) {
-+			at = (at + 1) % ARRAY_SIZE(names);
++			at = min(at + 1, (int)ARRAY_SIZE(names) - 1);
 +			moved = true;
 +		} else if (now[UP] && !was[UP]) {
-+			at = (at + ARRAY_SIZE(names) - 1) % ARRAY_SIZE(names);
++			at = max(at - 1, 0);
 +			moved = true;
 +		}
 +		if (moved) {
@@ -290,11 +383,11 @@ index 00000000..d383b675
 +
 +		left = secs - get_timer(start) / 1000;
 +		if (vid && left != shown)
-+			draw(vid, fit, row, at, left);
++			draw(vid, fit, row, at, left, home);
 +		shown = left;
 +		mdelay(20);
 +	}
-+	env_set("os", picks[at]);
++	env_set("os", picks[at < SYSTEMS ? at : home]);
 +	if (vid) {
 +		struct video_priv *v = dev_get_uclass_priv(vid);
 +
@@ -309,16 +402,15 @@ index 00000000..d383b675
 +
 +static int do_androidargs(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
 +{
-+	/* starting a kernel may write over the bootloader's fdt: read it once */
++	/* starting a kernel may overwrite the bootloader's fdt, so read it once */
 +	static char *args;
-+	ulong abl = env_get_hex("prevbl_fdt_addr", 0);
 +
 +	if (argc < 2)
 +		return CMD_RET_USAGE;
 +	if (!args) {
 +		const char *own = option(map_sysmem(hextoul(argv[1], NULL), 0),
 +					 "/configurations/android", "own-bootargs");
-+		const char *given = abl ? option(map_sysmem(abl, 0), "/chosen", "bootargs") : NULL;
++		const char *given = abl_args();
 +		int len;
 +
 +		if (!own || !given || !strstr(given, "androidboot.")) {

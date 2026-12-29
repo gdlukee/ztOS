@@ -4,6 +4,13 @@ ztOS lives in the partition `ztos` (sda30), Android in `userdata` (sda29). Both
 start from `boot`: U-Boot checks both, shows a menu (the Volume keys move, Power
 chooses), and starts ztOS by itself after 5 seconds.
 
+When a charger switches the phone on, the menu starts Android instead: it shows
+the charging screen and leaves the phone off. ztOS can still be chosen.
+
+The menu also restarts into the recovery and into Samsung's Download mode (for
+Odin), only when Power is pressed on them. From ztOS itself:
+`sudo systemctl reboot --reboot-argument=recovery`, or `=download`.
+
 On the laptop, USB cable in, phone in Android or recovery:
 
     note9-switch menu                 both systems

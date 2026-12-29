@@ -1025,6 +1025,11 @@
 	status = "okay";
 };
 
+/* reboot --reboot-argument=download: Samsung's Download mode (Odin) */
+&pm8998_pon {
+	mode-download = <0x15>;
+};
+
 &pm8998_resin {
 	linux,code = <KEY_VOLUMEDOWN>;
 	status = "okay";
