@@ -153,8 +153,9 @@ sim_card = {'there': True, 'absent': 0, 'next': 0.0}
 def sim_there():
     """Whether a card is in the slot, asked of the modem itself: ModemManager
     keeps the one it found at its start, and goes on "searching" with it when
-    the tray is pulled out. Only called without a network (with one there is a
-    card), and asks every SIM_LOOK_S. Gone means two answers in a row."""
+    the tray is pulled out, and has nothing to say for its first 20 seconds.
+    Only called without a network (with one there is a card), and asks every
+    SIM_LOOK_S. Gone means two answers in a row; until then there is one."""
     now = time.monotonic()
     if now < sim_card['next']:
         return sim_card['there']
@@ -191,7 +192,10 @@ def refresh():
         lock = prop(m, MM + '.Modem', 'UnlockRequired', 0)
         # MMModemLock: 2 SIM PIN and 4 SIM PUK stop the SIM; PIN2 and PUK2 (3, 5)
         # only guard fixed dialling; 6 and up are the network's locks
-        if failed_reason == 2 or sim in ('/', None):     # MM_MODEM_STATE_FAILED_REASON_SIM_MISSING
+        starting = state in (0, 1)      # unknown, initializing: nothing below is filled in yet
+        if starting:
+            s['sim'] = 'ready'
+        elif failed_reason == 2 or sim in ('/', None):   # MM_MODEM_STATE_FAILED_REASON_SIM_MISSING
             s['sim'] = 'absent'
         elif lock == 2:
             s['sim'] = 'pin'
@@ -201,10 +205,11 @@ def refresh():
             s['sim'] = 'ready'
         else:
             s['sim'] = 'error'
-        s['airplane'] = int(state == STATE_DISABLED or prop(m, MM + '.Modem', 'PowerState', 3) != 3)
+        s['airplane'] = int(not starting and
+                            (state == STATE_DISABLED or prop(m, MM + '.Modem', 'PowerState', 3) != 3))
         quality = prop(m, MM + '.Modem', 'SignalQuality', (0, False))[0]
         reg = prop(m, MM + '.Modem.Modem3gpp', 'RegistrationState', 0)
-        s['registered'] = REG.get(reg, 'searching' if state == STATE_SEARCHING else 'none')
+        s['registered'] = REG.get(reg, 'searching' if starting or state == STATE_SEARCHING else 'none')
         registered = s['registered'] in ('home', 'roaming')
         if registered:
             sim_card.update(there=True, absent=0, next=0.0)
@@ -214,6 +219,8 @@ def refresh():
         s['operator'] = prop(m, MM + '.Modem.Modem3gpp', 'OperatorName', '') if registered else ''
         techs = prop(m, MM + '.Modem', 'AccessTechnologies', 0)
         s['tech'] = next((name for bit, name in TECH if techs & bit), '') if registered else ''
+    elif sim_there():       # ModemManager is still starting (or starting again)
+        s['sim'], s['registered'] = 'ready', 'searching'
     if screen['on'] or not written:
         connected, ip = nm_data()
         s['data'], s['ip'] = int(connected), ip
