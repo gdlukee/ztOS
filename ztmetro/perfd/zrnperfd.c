@@ -219,7 +219,7 @@ static bool deepsleep = true, screen_on = true;
  * this is the radio entirely, and it is worth about 70 mA when nothing asks
  * for the network (measured, power/README.md). The screen or a charger brings
  * it back. The modem is never switched off: a phone that stops receiving
- * while it sleeps is not a phone. Only while "Suspend Wi-Fi on sleep" is on,
+ * while it sleeps is not a phone. only while "Suspend Wi-Fi on sleep" is on,
  * once a shell has said which ("wifisleep on|off"): messages that come over
  * Wi-Fi wait for as long as it is off. */
 /* tickle mode on battery, plugged in, and in power saver */

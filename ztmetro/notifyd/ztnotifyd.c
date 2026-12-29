@@ -105,7 +105,7 @@ static void shell_tell(const char *fmt, ...)
 /* ---- apps in the background: org.kde.StatusNotifierWatcher ------------------
  *
  * What a desktop's tray is to them: with somebody listening here, an app like
- * Telegram runs on when its window is closed. The shell lists them in the
+ * Telegram runs on when its window is closed. the shell lists them in the
  * action centre ("tray NID|PID|WHO|NAME", "notifyclose NID"); a tap comes back as
  * --invoke NID. */
 
@@ -141,8 +141,9 @@ static void tray_open(uint32_t nid)
 			"Activate", NULL, NULL, "ii", 0, 0);
 }
 
-/* The Flatpak app a process belongs to ("app-flatpak-ID-NUMBER.scope"); its
- * bus connection is a proxy's, whose parent is in the app's scope. */
+/* which Flatpak app a process belongs to ("app-flatpak-ID-NUMBER.scope"). its
+ * bus connection belongs to a proxy, and the proxy's parent is in the app's
+ * scope */
 static bool flatpak_of(pid_t pid, char *out, size_t size)
 {
 	for (int up = 0; up < 2 && pid > 1; up++) {
@@ -374,8 +375,9 @@ static int method_notify(sd_bus_message *m, void *userdata, sd_bus_error *error)
 	clean(b, sizeof(b), body);
 	if (a[0] >= 'a' && a[0] <= 'z')
 		a[0] -= 32;	/* "firefox" reads better as "Firefox" */
-	/* No sound wanted: from Android that is an update of what is there already;
-	 * from others it is still news, shown without one. */
+	/* no sound wanted: from Android that means an update to a
+	 * notification that's already there. from other apps it's still new,
+	 * so show it without sound */
 	if (mute && !strncmp(who, "waydroid.", 9))
 		quiet = true;
 	if (!quiet) {
@@ -413,7 +415,7 @@ static int method_close(sd_bus_message *m, void *userdata, sd_bus_error *error)
 	return sd_bus_reply_method_return(m, "");
 }
 
-/* The cross beside an app in the background (ztnotifyd --quit) */
+/* the cross beside an app in the background (ztnotifyd --quit) */
 static int method_quit(sd_bus_message *m, void *userdata, sd_bus_error *error)
 {
 	uint32_t id = 0;
@@ -460,8 +462,9 @@ static int method_information(sd_bus_message *m, void *userdata, sd_bus_error *e
 	return sd_bus_reply_method_return(m, "ssss", "ztnotifyd", "ztOS", "1", "1.2");
 }
 
-/* The phone is on vibrate or do not disturb ($XDG_RUNTIME_DIR/ztos-quiet, from
- * the shell): apps that make sounds of their own (Telegram) ask for this. */
+/* the phone is on vibrate or do not disturb (the shell writes
+ * $XDG_RUNTIME_DIR/ztos-quiet). apps that play their own sounds, like
+ * Telegram, ask for this */
 static int inhibited;
 
 static void quiet_read(void)

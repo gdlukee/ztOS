@@ -2,7 +2,7 @@
 /*
  * org.freedesktop.impl.portal.FileChooser: "open a file", "save as", "choose a
  * folder" for every app that asks the desktop portal, by running
- * "ztfiles --pick". Started by D-Bus when it is needed; gone two minutes after.
+ * "ztfiles --pick". started by D-Bus when it is needed; gone two minutes after.
  */
 #ifndef ZTFILES_PORTAL_H
 #define ZTFILES_PORTAL_H
@@ -91,7 +91,7 @@ static void portal_answered(GObject *source, GAsyncResult *result, gpointer data
 	portal_rest();
 }
 
-/* The app gave up asking. */
+/* the app gave up asking. */
 static void portal_close(GDBusConnection *bus, const gchar *sender, const gchar *path, const gchar *interface,
 		const gchar *method, GVariant *args, GDBusMethodInvocation *call, gpointer data) {
 	(void)bus; (void)sender; (void)path; (void)interface; (void)method; (void)args;

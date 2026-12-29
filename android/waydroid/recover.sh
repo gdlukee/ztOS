@@ -219,8 +219,8 @@ case $1 in
         ;;
     ready)
         [[ $# == 1 ]] || exit 2
-        # What the shell reads as "Android is up". Made here, as root: the boot
-        # script runs as the user, who cannot write in /run.
+        # tells the shell that Android is up. made here as root, since the
+        # boot script runs as the user and can't write in /run
         marker=/run/ztos-waydroid-boot-ready
         trap 'rm -f "$marker"' EXIT
         deadline=$((SECONDS + 90))

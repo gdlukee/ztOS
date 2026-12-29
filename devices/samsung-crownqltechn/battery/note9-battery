@@ -124,8 +124,8 @@ def report():
         sys.exit("Nothing noted yet.")
     clock = lambda t: time.strftime("%d %b %H:%M", time.localtime(t))
     print(f"Noted from {clock(rows[0]['t'])} to {clock(rows[-1]['t'])}, {sum(r['s'] for r in rows) / 3600:.1f} hours in all.")
-    # a minute counts only if the screen and the cable were the same before it:
-    # otherwise it is part one thing and part the other
+    # only count a minute if the screen and cable didn't change during it,
+    # otherwise it's a mix of both
     kinds, before = collections.defaultdict(list), None
     for r in rows:
         if before and (before["screen"], before["plug"]) == (r["screen"], r["plug"]) and r["t"] - before["t"] < 3 * r["s"]:

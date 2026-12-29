@@ -25,9 +25,9 @@ LOOK_S = 10
 # (mA in, mA to the battery)
 WALL, SMALL, COMPUTER = (1500, 1500), (1000, 1000), (500, 500)
 LOWEST = 100		# the least the chip can be set to: it has no "stop" here (see main)
-# From this temperature up, no more than this. Each step is left again 2 degrees under it.
+# from this temperature up, no more than this. each step is left again 2 degrees under it.
 WARM = ((41.0, 1000), (45.0, 500), (48.0, LOWEST))
-# Under this temperature, no more than this
+# under this temperature, no more than this
 COLD = ((15.0, 900), (10.0, 500), (2.0, LOWEST))
 BACK = 2.0
 UNKNOWN = 500		# to the battery, when its temperature cannot be read

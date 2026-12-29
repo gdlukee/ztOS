@@ -38,8 +38,8 @@ APNS_FILE = '/usr/share/ztoscorenetworking/apns'
 WANT_DATA = '/var/lib/ztoscorenetworking/data-on'
 NM_CONNECTION = 'ztos-mobile'
 PERIOD_S = 3
-# With the screen off and nothing going on: ModemManager's own signals bring
-# calls and messages (on_signal), and this only makes sure of it
+# with the screen off and nothing going on, ModemManager's signals bring calls
+# and messages in (on_signal). this is only a backup
 DARK_PERIOD_S = 10
 BUSY_S = 30                       # after such a signal, every PERIOD_S this long
 

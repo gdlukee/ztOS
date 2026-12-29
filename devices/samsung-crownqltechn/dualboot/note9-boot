@@ -21,7 +21,8 @@ android)
 		echo "The start menu is installed: restart, and choose Android there."; exit 0
 	fi
 	image "$DIR/android.img" || stop "there is no Android boot image yet: note9-boot save-android FILE"
-	# Android uses (and may format) whatever is called userdata: never ztOS's own
+	# Android may format whatever is called userdata, so it can't be
+	# ztOS's own
 	if [ -z "${T_PART:-}" ]; then
 		u=$(readlink -f /dev/disk/by-partlabel/userdata) r=$(readlink -f "$(findmnt -no SOURCE /)")
 		[ -b "$u" ] && [ "$u" != "$r" ] && [ "$(blkid -s LABEL -o value "$u")" != ZR_ARCH ] || stop "Android has no space of its own; it would erase ztOS."

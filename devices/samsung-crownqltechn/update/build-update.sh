@@ -1,12 +1,12 @@
 #!/bin/bash
-# Build an update package for a Note9 that already runs ztOS, on the laptop.
-# Nothing is sent to the phone.
+# build an update package for a Note9 that already runs ztOS, on the laptop.
+# nothing is sent to the phone.
 #
 #   devices/samsung-crownqltechn/update/build-update.sh [--base COMMIT]
 #       -> out/note9-ztos-update-<commit>.tar
 #
 # The shell is built twice, from the commit the phone's system was made from
-# (--base) and from HEAD, against that system's own libraries. Only what
+# (--base) and from HEAD, against that system's own libraries. only what
 # differs goes into the package. Needs clang, lld and the system root the
 # installer left in build/ztos/starqltechn/root (read only, never changed).
 set -euo pipefail
@@ -35,8 +35,8 @@ exec /usr/bin/pkg-config "\$@"
 X
 chmod +x "$W/bin/"*
 
-# stage COMMIT OUT: what a system built from COMMIT would have in these places,
-# laid down in the installer's order (shell, common files, this phone's files)
+# stage COMMIT OUT: puts together what a system built from COMMIT would have,
+# in the installer's order (shell, common files, this phone's files)
 stage() {
 	local rev=$1 out=$2 src=$2.src
 	echo "building $rev (log: $out.log)"
@@ -61,8 +61,8 @@ stage() {
 	cp -a "$src/ial/lib/ztos-ial.pc" "$out/usr/lib/pkgconfig/"
 	cp -a "$src/sdk" "$out/usr/local/lib/ztos-sdk"
 	local f w=$src/android/waydroid
-	# the list is the installer's of that very commit: an image got no file its
-	# installer did not name, even when the file was already in the repository
+	# use the installer's list from that same commit, since an image only
+	# gets the files its installer names
 	local list; list=$(git show "$rev:installer/ztos_installer/build.py" |
 		sed -n '/^for f in install\.sh strip-image\.sh/,/; do$/p' | sed 's/^for f in//; s/; do$//' | tr -d '\\\n')
 	[ -n "$list" ] || { echo "$rev: the installer's list of Android files is gone" >&2; exit 1; }
@@ -75,19 +75,19 @@ stage() {
 	mkdir -p "$out/usr/lib"; mv "$out/etc/os-release" "$out/usr/lib/os-release"
 }
 
-# Parts of an image this does not build. They have not changed since the
-# phone's image; the day one does, stop here instead of leaving it behind.
+# parts of an image this doesn't build. they haven't changed since the phone's
+# image, so stop if one ever does
 S9=devices/samsung-starqltechn
 LEFT=$(git diff --name-only "$BASE" HEAD -- android/push android/atl prebuilts/ztOSAndroidRuntimeV1 prebuilts/ztos-media \
 	os/fonts os/apps apps/music ial/bin ial/ztos_ial ial/spec ial/systemd ial/dbus ial/lib/ztos-ial.c ial/lib/ztos-ial.h \
 	$S9/kernel $S9/boot $S9/initramfs $S9/userspace $S9/vendor $S9/layer.sh $S9/packages.txt)
 [ -z "$LEFT" ] || { echo "changed in ztOS, but this does not package it yet:" >&2; echo "$LEFT" >&2; exit 1; }
 
-# zrn-sdk, what the store and its apps run on: a repository of its own, which
-# the installer puts in every image at a fixed commit. The same one here.
+# zrn-sdk runs the store and its apps. it has its own repo, and the installer
+# uses a fixed commit of it, so use the same one
 #
-# Its zrn cannot read the store's newer packages (format 2). The one that can
-# moved to the store's repository, which says images should take it from there.
+# that zrn can't read the store's newer packages (format 2). the store's repo
+# has one that can
 STORE_COMMIT=65c225174c9babc6b96049a2dea268e6cc238838
 sdk() {
 	local out=$1 src=$W/zrn-sdk want

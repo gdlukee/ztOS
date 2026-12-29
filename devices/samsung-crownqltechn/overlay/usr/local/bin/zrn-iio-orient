@@ -4,12 +4,12 @@
 #
 # iio-sensor-proxy says which edge is up, ztMETRO takes `orientation N` on its
 # control pipe (0 upright, 90 and 270 on its sides; it ignores 180, upside
-# down). ztmetro-session starts whatever has this name. The stock one is for
+# down). ztmetro-session starts whatever has this name. the stock one is for
 # a tablet with a sideways panel and keeps the accelerometer on all the time;
 # this one only while the screen is on, `rotation` is on and the lock is off.
 #
 # In a call the shell takes `proximity near` and `proximity far` the same way,
-# from a daemon only the Exynos S9 has. Here it comes from iio-sensor-proxy,
+# from a daemon only the Exynos S9 has. here it comes from iio-sensor-proxy,
 # and ModemManager says when a call is up: the sensor is off otherwise.
 #
 # Off for good: `rotation = off` in ~/.config/ztmetro/config.
@@ -24,9 +24,9 @@ NAME = PATH_IF = "net.hadess.SensorProxy"
 MM = "org.freedesktop.ModemManager1"
 IN_CALL = (1, 2, 4, 5)      # dialing, ringing out, active, held (MMCallState)
 PATH = "/net/hadess/SensorProxy"
-# The accelerometer sits a quarter turn round in this phone: its x points at
-# the top edge and its y at the left one, so held upright is "left-up" to
-# iio-sensor-proxy (measured on an SM-N9600). What it says: the edge really up.
+# the accelerometer sits a quarter turn round in this phone, so upright reads
+# as "left-up" (measured on an SM-N9600). this maps what it says to the edge
+# that's really up
 EDGES = {"left-up": 0, "normal": 90, "bottom-up": 270, "right-up": 180}
 
 runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
@@ -162,8 +162,8 @@ class Helper:
     def ear_on(self):
         self.near = False
         self.ask("ProximityNear")
-        # said every second too: the shell only listens once it has seen the
-        # call itself, which can be after the phone is at the ear
+        # sent every second too, since the shell only listens once it knows
+        # about the call, and the phone can be at the ear before that
         if not self.telling:
             self.telling = GLib.timeout_add(1000, self.tell_ear)
 

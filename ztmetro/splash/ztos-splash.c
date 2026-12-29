@@ -1471,9 +1471,11 @@ static int run_screen(const struct opts *o) {
 			last_frame = now;
 			nrows = build_rows(rows, x.max_rows, now);
 			if (drawing && (paint_rows(&x, rows, nrows) || show)) {
-				/* a DSI command mode panel (the Note9's) keeps its last
-				 * picture until it is sent a new one: writes to the
-				 * mapping alone never reach it */
+				/* the boot screen froze on its first frame on
+				 * the Note9: its panel (DSI command mode)
+				 * keeps the last picture until it's sent a
+				 * new one, so writing to the mapping isn't
+				 * enough */
 				ioctl(fb.fd, FBIOPAN_DISPLAY, &fb.v);
 				show = false;
 			}

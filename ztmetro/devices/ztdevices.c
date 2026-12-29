@@ -56,7 +56,7 @@ static struct item items[MAX_ITEMS];
 static int n_items, shown = -1;	/* shown: the item on the detail page */
 static bool loaded;
 
-/* The units that are ztOS beyond ztOSCOR-U's own list. `only`: a
+/* the units that are ztOS beyond ztOSCOR-U's own list. `only`: a
  * phone's own (its manifest's codename), looked for on that phone alone;
  * another phone names its own in its components file. */
 #define STARLTE "samsung-starlte"

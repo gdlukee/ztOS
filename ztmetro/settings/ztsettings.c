@@ -916,10 +916,9 @@ static char *nm_field(char **cursor) {
  * networks in range and the saved connections, and the main loop collects
  * what it prints while the loading dots run. Nothing waits on it.
  */
-/* WIFI_SAVED_RAW: every saved Wi-Fi profile, two lines each: its UUID and its network's name.
- * (The profile's own name can be anything: one made at the first setup was
- * called "home", and Settings, which looked for the network's name, never
- * found it.) */
+/* WIFI_SAVED_RAW: every saved Wi-Fi profile, two lines each: the UUID and the
+ * network's name. (Settings used to look for the profile's name, but that can
+ * be anything. one from the first setup was called "home", so it was never found) */
 /* $U: the profile of the network %s (quoted), the one in use first, or nothing */
 #define WIFI_FIND "U=$(S=%s; export S; { " WIFI_SAVED_RAW "; } | " \
 	"awk 'n { n = 0; if ($0 == ENVIRON[\"S\"]) { print u; exit } next } length($0) == 36 { u = $0; n = 1 }'); "
@@ -1045,8 +1044,8 @@ static FILE *summary_pipe;
 static char summary_buf[1024];
 static size_t summary_len;
 
-/* The joined network's own name first ("ssid"): the saved profile's, all that
- * "device" gives, can be anything. */
+/* use the joined network's real name ("ssid") first, since "device" only
+ * gives the profile's name and that can be anything */
 #define SUMMARY_QUERY "nmcli -t -f IN-USE,SSID device wifi list --rescan no 2>/dev/null | sed -n 's/^\\*:/ssid:/p'; " \
 	"nmcli -t -f TYPE,STATE,CONNECTION device 2>/dev/null"
 
@@ -3964,8 +3963,9 @@ static void activate(int action, int arg) {
 		break;
 	}
 	case ACT_WIFI_MAC: {
-		/* "stable": made up once for each network, so a router isn't handed
-		 * a new device every time. It is taken up on connecting. */
+		/* "stable": one made up address per network, so the router
+		 * doesn't see a new device every time. used from the next
+		 * connection */
 		if (wifi_pipe) break;	/* still busy with the last one */
 		char command[1200], quoted[200];
 		const char *name = wifi_net_random ? "yes" : "no";

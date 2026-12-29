@@ -1,8 +1,8 @@
-/* The S9 panel's own levels: register B1 (how much of each frame it is dark,
- * of 3010 lines) for each value its backlight takes, 0..572. Samsung's
- * star_a3_s0_aor_table, as in kernel/s9p-decon-backlight.patch. They are made
- * to go with a gamma of their own, which nothing here sends, so by themselves
- * they do not even rise steadily: BL_TABLE looks up the light it wants. */
+/* the S9 panel's own levels: register B1 (how long each frame is dark, out of
+ * 3010 lines) for each backlight value, 0..572. this is Samsung's
+ * star_a3_s0_aor_table, also in kernel/s9p-decon-backlight.patch. it was made
+ * for a gamma that isn't sent here, so the light doesn't even rise steadily on its
+ * own. BL_TABLE picks the level with the right light */
 #define AOR_LINES	3010.0
 #define AOR_LEVELS	573
 static const unsigned short s9p_aor[AOR_LEVELS] = {

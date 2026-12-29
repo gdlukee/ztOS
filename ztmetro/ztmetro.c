@@ -4369,7 +4369,7 @@ static void config_keep(const char *key, int value) {
  * kernel/s9p-bl-table.py): 512 even steps of AOR, walked by the ramp below.
  * Also the Snapdragon phones with this panel ("aor-levels" in ztOSIAL): their
  * driver shows every level it is given, and bl_aor_map picks the right one.
- * BL_S9: the S9 without either, four AOR levels and the rest darkened. (There
+ * BL_S9: the S9 without either, four AOR levels and the rest darkened. (there
  * the panel and the picture change a moment apart: a flicker at each band.) */
 enum bl_mode { BL_NONE, BL_S9, BL_CTL, BL_TABLE };
 #include "s9p-aor.h"
@@ -7718,13 +7718,13 @@ static bool cell_registered(struct zt_server *server) {
 	return strcmp(server->cell_reg, "home") == 0 || strcmp(server->cell_reg, "roaming") == 0;
 }
 
-/* No SIM card in the phone (the modem says so). */
+/* the modem says there's no SIM card */
 static bool cell_no_sim(struct zt_server *server) {
 	return server->cell_known && strcmp(server->cell_sim, "absent") == 0;
 }
 
-/* The modem reports and is not on a network: searching, or no service. (With
- * no card, or one that waits for its code, there is nothing it looks for.) */
+/* the modem is up but has no network: searching, or no service. (without a
+ * SIM, or with one waiting for its PIN, it isn't looking for anything) */
 static bool cell_searching(struct zt_server *server) {
 	return server->cell_known && !server->cell_airplane && !cell_registered(server) && !cell_no_sim(server) &&
 		strcmp(server->cell_sim, "pin") != 0 && strcmp(server->cell_sim, "puk") != 0;
@@ -7840,7 +7840,7 @@ static void draw_signal(cairo_t *cr, double x, double base, double w, double h, 
 	}
 }
 
-/* In the bars' place with no SIM: a card, its corner cut, struck through. */
+/* shown instead of the bars when there's no SIM: a crossed out card */
 static void draw_no_sim(cairo_t *cr, double x, double base, double w, double h,
 		double fr, double fg, double fb) {
 	double cw = h * 0.74, cut = h * 0.26, cx = x + (w - cw) / 2, line = h * 0.11;
@@ -9243,7 +9243,7 @@ static int shade_hit(struct zt_server *server, double x, double y) {
 	return -1;
 }
 
-/* A crescent (do not disturb) and a bell (the ringer), in a square of side s
+/* a crescent (do not disturb) and a bell (the ringer), in a square of side s
  * whose top left corner is (x, y), in the colour that is set. */
 static void draw_moon(cairo_t *cr, double x, double y, double s) {
 	double r = s * 0.46, cx = x + s / 2, cy = y + s / 2;
@@ -10857,9 +10857,9 @@ static void osk_lift(struct zt_server *server) {
 				app_height(server) + 1) {
 			lift = 0;	/* all of it is above the keyboard already */
 		}
-		/* An app given less room moves its box up itself, and says so
-		 * (text_input_commit): lifted only if by then it has not, as one
-		 * that won't go that small. */
+		/* apps with less room move their box up themselves and say so
+		 * (text_input_commit). only lift the ones that haven't by
+		 * then, some can't get that small */
 		if (lift > 0 && server->shown->text_input && server->app_lift == 0) {
 			delay = OSK_SETTLE_MS;
 		}
@@ -12880,7 +12880,7 @@ static void note_remove(struct zt_server *server, int i) {
 	lock_notes_changed(server);
 }
 
-/* Room for a new one at the front; the oldest goes when the list is full. */
+/* room for a new one at the front; the oldest goes when the list is full. */
 static void notes_push(struct zt_server *server) {
 	if (server->n_notes == MAX_NOTES) {
 		int last = MAX_NOTES - 1;
@@ -12894,7 +12894,7 @@ static void notes_push(struct zt_server *server) {
 	server->notes_dirty = true;
 }
 
-/* All cleared, but for the apps in the background. */
+/* all cleared, but for the apps in the background. */
 static void notes_clear(struct zt_server *server) {
 	int kept = 0;
 	for (int i = 0; i < server->n_notes; i++) {
@@ -12904,8 +12904,8 @@ static void notes_clear(struct zt_server *server) {
 	server->notes_dirty = true;
 }
 
-/* tray NID|PID|WHO|APP: an app that runs on with no window, or may (from
- * ztnotifyd, which hears it as a desktop's tray would). notifyclose NID ends it. */
+/* tray NID|PID|WHO|APP: an app that keeps running without a window (ztnotifyd
+ * hears about it the way a desktop's tray would). notifyclose NID ends it */
 #define MAX_TRAY 4
 static void note_tray(struct zt_server *server, uint32_t nid, pid_t pid, const char *who, const char *app) {
 	int trays = 0;
@@ -12940,8 +12940,8 @@ static void note_invoke(uint32_t nid) {
 	run_detached("ztnotifyd", "--invoke", id, NULL);
 }
 
-/* Whether apps should keep their own sounds to themselves: ztnotifyd passes it
- * on (the Notifications service's "Inhibited"), from this file. */
+/* tells apps to keep their own sounds quiet. ztnotifyd reads this file and
+ * passes it on ("Inhibited" in the Notifications service) */
 static void waydroid_ringer(void);
 static void quiet_tell(struct zt_server *server) {
 	static int told = -1;
@@ -13889,8 +13889,9 @@ static void xdg_toplevel_map(struct wl_listener *listener, void *data) {
 	toplevel->mapped = true;
 	if (app_id && server->shown && server->shown != toplevel &&
 			(!strcmp(app_id, "ztfiles-pick") || !strcmp(app_id, "xdg-desktop-portal-gtk") ||
-			/* another window of the app in front: a picture, a dialog (all
-			 * of Android's are one client's) */
+			/* another window of the app in front, like a picture
+			 * or a dialog (all of Android's windows belong to one
+			 * client) */
 			(strncasecmp(app_id, "waydroid", 8) != 0 &&
 			wl_resource_get_client(toplevel->xdg_toplevel->resource) ==
 				wl_resource_get_client(server->shown->xdg_toplevel->resource)))) {
@@ -13999,8 +14000,8 @@ static void xdg_toplevel_unmap(struct wl_listener *listener, void *data) {
 		return;
 	}
 	if (server->shown == toplevel) {
-		/* Closing an app lands on Start, as it does on the phone; a file
-		 * chooser goes back to the app that asked. */
+		/* closing an app goes to Start, like on the phone. closing a
+		 * file chooser goes back to the app that asked */
 		struct zt_toplevel *asker = toplevel->asker && toplevel->asker->mapped ? toplevel->asker : NULL;
 		show_toplevel(server, asker);
 		server->leaving = NULL;	/* its buffer is gone: nothing to swing out */
@@ -14213,9 +14214,10 @@ static void text_input_commit(struct wl_listener *listener, void *data) {
 	double fdx, bottom = (r->y + r->height - geo->y + 8) * app_draw_fit(server, server->shown, &fdx);
 	if (server->osk_pending && server->client_tap_ms != server->osk_pending_tap &&
 			now_ms() - server->client_tap_ms <= OSK_ANSWER_MS) {
-		/* A tap after the one that opened the chat, and the box answers it:
-		 * it was touched. (Where it says it is can't be relied on: Telegram
-		 * was seen to be out by 120 points in a window that had moved.) */
+		/* another tap after the one that opened the chat, and the box
+		 * reacts: it was touched. (its position can't be trusted,
+		 * Telegram's was off by 120 points in a window that had
+		 * moved) */
 		server->osk_pending = false;
 		osk_show(server, true);
 	}
@@ -14231,9 +14233,9 @@ static void text_input_commit(struct wl_listener *listener, void *data) {
  * (autofocus, a page loaded, the window coming back) does not pull the
  * keyboard up over it; it waits for the next tap. (text_input_enable) */
 
-/* Telegram (and what is made from it) puts the cursor in the message box as a
- * chat is opened, which is a tap too: there the keyboard is for a tap at the
- * box itself, so that a chat can be read first. */
+/* Telegram and its forks put the cursor in the message box as soon as a chat
+ * opens. only show the keyboard when the box itself is tapped, so the chat
+ * can be read first */
 static bool osk_tap_counts(struct zt_server *server, struct zt_text_input *ti) {
 	const char *id = server->shown ? server->shown->xdg_toplevel->app_id : NULL;
 	if (!id || (!strcasestr(id, "telegram") && !strcasestr(id, "ayugram")) || !ti ||
@@ -14247,7 +14249,7 @@ static bool osk_tap_counts(struct zt_server *server, struct zt_text_input *ti) {
 	return server->client_tap_y > top - 24 && server->client_tap_y < bottom + 24;
 }
 
-/* The field in front that has asked for the keyboard, if any. */
+/* the field in front that has asked for the keyboard, if any. */
 static struct zt_text_input *text_input_on(struct zt_server *server) {
 	struct zt_text_input *ti;
 	wl_list_for_each(ti, &server->text_inputs, link) {
@@ -15417,8 +15419,8 @@ static const char *note_sound_arg(const char *level, const char *file) {
 	return both;
 }
 
-/* A notification's sound: its app's own file where it gave one, at the
- * ringer's level; else ztOS's. Nothing at level 0, or if the app wants none. */
+/* a notification's sound: the app's own if it has one, at the ringer's level,
+ * or else ztOS's. nothing at level 0 or if the app doesn't want any */
 static void note_ring(struct zt_server *server) {
 	char file[sizeof(server->note_sound)], level[16];
 	struct stat st;
@@ -15513,8 +15515,8 @@ static void note_add(struct zt_server *server, const char *app, const char *titl
 #define POWER_HOLD_MS	700
 #define POWER_BTN_GAP	12.0
 
-/* The power menu's buttons, in order; recovery only where the kernel can ask
- * the bootloader for it. */
+/* the power menu's buttons, in order. recovery only shows if the kernel can
+ * ask the bootloader for it */
 static int power_choices(const char *label[4], const char *act[4]) {
 	static int modes = -1;
 	int n = 0;
@@ -15700,8 +15702,9 @@ static void dialog_handle_action(struct zt_server *server, const char *act) {
 	} else if (strcmp(act, "power_restart") == 0) {
 		run_detached("systemctl", "reboot", NULL, NULL);
 	} else if (strcmp(act, "power_recovery") == 0) {
-		/* (not systemctl's --reboot-argument: that writes root's file itself,
-		 * is refused, and then does not restart at all. logind may.) */
+		/* systemctl's --reboot-argument doesn't work here: it tries
+		 * to write root's file itself, gets refused and never
+		 * restarts. logind is allowed to */
 		run_detached("/bin/sh", "-c", "busctl --system call org.freedesktop.login1 /org/freedesktop/login1 "
 			"org.freedesktop.login1.Manager SetRebootParameter s recovery && systemctl reboot || "
 			"logger -t ztmetro 'could not restart into recovery'", NULL);
@@ -15747,7 +15750,7 @@ static void dialog_show(struct zt_server *server, const char *title, const char 
 
 static void power_key(struct zt_server *server, bool pressed);
 
-/* The power menu's button at a point of the view, from 0; -1: none */
+/* the power menu's button at a point of the view, from 0; -1: none */
 static int power_button_at(struct zt_server *server, double x, double y) {
 	const char *label[4], *act[4];
 	double pad = 24.0, step = server->dialog_btn_h + POWER_BTN_GAP;
@@ -15768,8 +15771,8 @@ static void power_press(struct zt_server *server, int pressed) {
 	}
 }
 
-/* Held power: power off, restart, recovery or cancel. (The password prompt
- * keeps its place: dialog_show gives way to it, and so does this.) */
+/* holding power opens power off, restart, recovery and cancel. the password
+ * prompt stays if it's already open, same as in dialog_show */
 static void power_menu_show(struct zt_server *server) {
 	if (server->auth_active || server->splash || server->sensorhub_fail_screen || server->width == 0) {
 		return;
@@ -15875,10 +15878,10 @@ static void volume_step(struct zt_server *server, int by) {
 
 /* ---- taking the screen ------------------------------------------------------ */
 
-/* Volume down and power together, or the quick action: the next frame is read
- * back whole and written to ~/Pictures/Screenshots by a thread of its own (a
- * PNG of this size takes a second). Recording is wf-recorder's, with no sound:
- * started and stopped by the quick action, and stopped as the screen goes off. */
+/* volume down and power together, or the quick action, take a screenshot. the
+ * next frame is saved to ~/Pictures/Screenshots on its own thread, since a
+ * PNG this big takes a second. recording uses wf-recorder, without sound, and
+ * stops when the screen goes off */
 #define SHOT_CHORD_MS	1000	/* the second key may come this much later */
 
 struct shot {
@@ -16012,7 +16015,7 @@ static void shot_take(struct zt_server *server, uint32_t after) {
 	wl_event_source_timer_update(server->shot_timer, after);
 }
 
-/* The two keys: true if this one is the pair's second, and goes no further. */
+/* the two keys: true if this one is the pair's second, and goes no further. */
 static bool shot_chord(struct zt_server *server, uint32_t keycode, bool pressed) {
 	if (keycode == KEY_VOLUMEDOWN) {
 		if (!pressed) {
@@ -16088,8 +16091,8 @@ static int rec_due(void *data) {
 		setsid();
 		child_priority();
 		signal(SIGCHLD, SIG_DFL);
-		/* the shell waits for these on its event loop, blocked; the
-		 * recorder has to hear the one it is stopped with */
+		/* the shell blocks these signals to handle them in its event
+		 * loop, but the recorder needs the one that stops it */
 		sigset_t none;
 		sigemptyset(&none);
 		sigprocmask(SIG_SETMASK, &none, NULL);
@@ -16099,9 +16102,10 @@ static int rec_due(void *data) {
 		dup2(null, 1);
 		dup2(null, 2);
 		close_inherited();
-		/* half the panel's width: no video encoder is up on this chip yet,
-		 * and the CPU keeps up with that. The file is marked full range, so
-		 * the picture has to be (blacks came out grey) */
+		/* half the panel's width: there's no video encoder on this
+		 * chip yet, and that's what the CPU can keep up with. the
+		 * file is marked full range, so the picture has to be too
+		 * (blacks came out grey) */
 		execlp("wf-recorder", "wf-recorder", "-c", "libx264", "-p", "preset=ultrafast", "-p", "crf=26",
 			"-r", "30", "-x", "yuv420p", "-F", "scale=720:-2:in_range=pc:out_range=pc", "-f", server->rec_path, (char *)NULL);
 		_exit(127);
@@ -16338,7 +16342,7 @@ static int poweroff_cancel_fired(void *data) {
 static int poweroff_exec_fired(void *data) {
 	struct zt_server *server = data;
 	if (server->poweroff_asked) {
-		/* still here: refused, or something holds it up. Not stuck on goodbye */
+		/* still here: refused, or something holds it up. not stuck on goodbye */
 		wlr_log(WLR_ERROR, "poweroff: the phone did not shut down");
 		server->poweroff_asked = false;
 		server->poweroff_preview = true;
@@ -16464,11 +16468,10 @@ static void screen_set(struct zt_server *server, bool on) {
 
 /* ---- going dark ------------------------------------------------------------ */
 
-/* Android must be asleep before the display may go off (screen_set), which
- * takes it a second or more. Nothing waits for that here: the picture goes
- * black and the lock is heard at once, the helper runs beside the shell, and
- * the display follows when it has answered. Until then the phone can be woken
- * as if nothing had happened. */
+/* Android has to be asleep before the display can go off (screen_set), and
+ * that takes a second or more. so the picture goes black and the lock sound
+ * plays right away, the helper runs in the background, and the display goes
+ * off once it answers. until then the phone wakes up as normal */
 #define DARK_MS		50	/* (three frames, for a black one to be on the glass) */
 #define DARK_LATEST_MS	20000	/* no answer: off without it */
 
@@ -16579,7 +16582,7 @@ static void screen_sleep(struct zt_server *server) {
 	server->dark_source = wl_event_loop_add_fd(server->loop, fds[0], WL_EVENT_READABLE, dark_answered, server);
 }
 
-/* Woken before the display was off: the lock screen, as after any wake. */
+/* woken before the display was off: the lock screen, as after any wake. */
 static void dark_cancel(struct zt_server *server) {
 	dark_reset(server);
 	wlr_log(WLR_INFO, "screen: woken before it was off");
@@ -17715,7 +17718,7 @@ static void pc_touch_up(struct zt_server *server, struct touch_point *p, bool ca
 	draw_pc(server);
 }
 
-/* A finger that starts to pull the action centre down */
+/* a finger that starts to pull the action centre down */
 static void shade_pull_begin(struct zt_server *server, struct touch_point *p) {
 	/* pulling it down, from the status bar on the glass: bring its
 	 * contents up to date once, now */
@@ -17765,7 +17768,7 @@ static void shade_pull_begin(struct zt_server *server, struct touch_point *p) {
 	}
 }
 
-/* The volume's banner touched and let go: its buttons work the player and
+/* the volume's banner touched and let go: its buttons work the player and
  * the output. */
 static void volume_tap(struct zt_server *server, double x, double y) {
 	if (server->media && y >= VOLUME_H && y < VOLUME_H + MEDIA_H) {
@@ -17794,8 +17797,8 @@ static void volume_tap(struct zt_server *server, double x, double y) {
 
 static unsigned banner_nid;	/* the notification under that finger, if a tap opens it */
 
-/* A finger on a banner that turned out to pull: the banner goes, and the
- * action centre comes down with the finger as it would from the status bar. */
+/* dragging down on a banner: the banner goes away and the action centre
+ * follows the finger, like from the status bar */
 static bool banner_pull(struct zt_server *server, struct touch_point *p) {
 	double dy = p->py - p->py0;
 	if (server->locked || server->shade_open || server->switcher || dy <= fabs(p->px - p->px0) ||
@@ -20879,9 +20882,9 @@ static int power_held_fired(void *data) {
 	return 0;
 }
 
-/* Off: the press wakes the screen. On: letting go turns it off, unless the
- * key was held long enough to open the power menu. (Held for 5 seconds,
- * logind powers off whatever the shell does: the way out if this hangs.) */
+/* screen off: a press wakes it. screen on: letting go turns it off, unless it
+ * was held long enough for the power menu. (after 5 seconds logind powers off
+ * no matter what, which helps if this hangs) */
 static void power_key(struct zt_server *server, bool pressed) {
 	if (pressed) {
 		if ((server->poweroff_state == PO_SLIDING_OUT || server->poweroff_state == PO_GOODBYE) &&

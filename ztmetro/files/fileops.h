@@ -3,10 +3,10 @@
  * What the Files app does to files: copy, move, rename, trash, restore, delete.
  *
  * Nothing here ever replaces a file that is there: a copy or a move that meets
- * the same name takes "name (2)", a rename is refused. A copy that fails takes
+ * the same name takes "name (2)", a rename is refused. a copy that fails takes
  * away what it had made of that item; a move to another disk deletes the
- * original only once all of it is copied. Links are copied as links and never
- * followed. The trash is the desktops' own (~/.local/share/Trash).
+ * original only once all of it is copied. links are copied as links and never
+ * followed. the trash is the desktops' own (~/.local/share/Trash).
  *
  * All of it may run on a thread: `op` carries the progress and the wish to stop.
  */
@@ -57,7 +57,7 @@ static const char *fo_base(const char *path) {
 	return slash ? slash + 1 : path;
 }
 
-/* A name one can give: not empty, no slash, not "." or "..", not too long. */
+/* a name one can give: not empty, no slash, not "." or "..", not too long. */
 static bool fo_name_ok(const char *name) {
 	return name[0] && strlen(name) <= NAME_MAX && !strchr(name, '/') && strcmp(name, ".") && strcmp(name, "..");
 }
@@ -88,7 +88,7 @@ static bool fo_free_name(const char *dir, const char *name, int from, char out[F
 	return false;
 }
 
-/* Is `path` inside `dir`, or `dir` itself, links and all resolved? */
+/* is `path` inside `dir`, or `dir` itself, links and all resolved? */
 static bool fo_inside(const char *path, const char *dir) {
 	char a[PATH_MAX], b[PATH_MAX];
 	if (!realpath(path, a) || !realpath(dir, b)) return false;
@@ -110,7 +110,7 @@ static void fo_measure(struct fo *op, const char *path) {
 	if (dir) closedir(dir);
 }
 
-/* For good. Links are taken away, what they point at is not. */
+/* deletes for good. links are removed, but what they point at stays */
 static bool fo_delete(struct fo *op, const char *path) {
 	struct stat st;
 	if (lstat(path, &st) < 0) return fo_fail(op, errno, path);
@@ -171,7 +171,7 @@ static bool fo_copy_file(struct fo *op, const char *from, const char *to, const 
 	return true;
 }
 
-/* `to` must not exist. On failure nothing of it is left. */
+/* `to` must not exist. on failure nothing of it is left. */
 static bool fo_copy(struct fo *op, const char *from, const char *to) {
 	struct stat st;
 	if (atomic_load(&op->stop)) return fo_fail(op, ECANCELED, from);
@@ -210,7 +210,7 @@ static bool fo_copy(struct fo *op, const char *from, const char *to) {
 	return true;
 }
 
-/* Never over what is there: EEXIST. EXDEV: another disk. */
+/* never over what is there: EEXIST. EXDEV: another disk. */
 static bool fo_rename(const char *from, const char *to) {
 	if (renameat2(AT_FDCWD, from, AT_FDCWD, to, RENAME_NOREPLACE) == 0) return true;
 	if (errno != EINVAL && errno != ENOSYS) return false;
@@ -257,7 +257,7 @@ static bool fo_trash_dir(char files[FO_PATH], char info[FO_PATH]) {
 	return g_mkdir_with_parents(files, 0700) == 0 && g_mkdir_with_parents(info, 0700) == 0;
 }
 
-/* EXDEV: it is on another disk, where only deleting for good is left. */
+/* EXDEV: it's on another disk, so it can only be deleted for good */
 static bool fo_trash(struct fo *op, const char *path) {
 	char files[FO_PATH], info[FO_PATH], note[FO_PATH], to[FO_PATH], name[NAME_MAX + 16];
 	if (!fo_trash_dir(files, info)) return fo_fail(op, errno, path);
@@ -285,7 +285,7 @@ static bool fo_trash(struct fo *op, const char *path) {
 	return fo_fail(op, EEXIST, path);
 }
 
-/* Where something in the trash came from; false when nothing says. */
+/* where something in the trash came from; false when nothing says. */
 static bool fo_trash_origin(const char *name, char out[FO_PATH]) {
 	char files[FO_PATH], info[FO_PATH], note[FO_PATH], line[3 * FO_PATH];
 	if (!fo_trash_dir(files, info) || !fo_join(note, info, name) || strlen(note) + 11 > FO_PATH) return false;
@@ -333,7 +333,7 @@ static bool fo_restore(struct fo *op, const char *name) {
 	return fo_fail(op, EEXIST, name);
 }
 
-/* One thing in the trash, for good. */
+/* one thing in the trash, for good. */
 static bool fo_trash_delete(struct fo *op, const char *name) {
 	char files[FO_PATH], info[FO_PATH], path[FO_PATH];
 	if (!fo_name_ok(name) || !fo_trash_dir(files, info) || !fo_join(path, files, name)) return fo_fail(op, EINVAL, name);
@@ -342,7 +342,7 @@ static bool fo_trash_delete(struct fo *op, const char *name) {
 	return true;
 }
 
-/* What went wrong, in words. */
+/* what went wrong, in words. */
 static const char *fo_words(int error) {
 	switch (error) {
 	case EACCES: case EPERM: return "ztOS isn't allowed to change that";

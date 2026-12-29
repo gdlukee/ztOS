@@ -1,8 +1,7 @@
-# Closing the USB serial port waits up to 15 s for the computer to read what
-# was written to it (GS_CLOSE_TIMEOUT). With the cable in and nobody reading,
-# that is every shutdown, and it is systemd itself that waits: nothing else
-# stops meanwhile. So the phone leaves USB first (units stop in the reverse
-# of After=), and there is nobody left to wait for.
+# shutdowns took 15 s longer with the cable in: closing the USB serial port
+# waits for the computer to read what's left (GS_CLOSE_TIMEOUT), and systemd
+# waits with it. so the phone leaves USB first (units stop in the reverse
+# order of After=)
 [Unit]
 Description=Leave USB before its serial console is closed
 After=serial-getty@ttyGS0.service zboot-usb-gadget.service

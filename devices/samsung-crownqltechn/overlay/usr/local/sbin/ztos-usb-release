@@ -1,5 +1,5 @@
 #!/bin/sh
-# Leaves USB, but only while the phone shuts down: see ztos-usb-release.service.
+# leaves USB, but only while the phone shuts down: see ztos-usb-release.service.
 [ "$(systemctl is-system-running)" = stopping ] || exit 0
 for u in "${T_GADGETS:-/sys/kernel/config/usb_gadget}"/*/UDC; do
 	[ -s "$u" ] && [ -n "$(cat "$u")" ] && echo > "$u"

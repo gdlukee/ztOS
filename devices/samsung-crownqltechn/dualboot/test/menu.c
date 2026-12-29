@@ -1,4 +1,4 @@
-/* The start menu's real code on a pretend phone: see menu.sh */
+/* the start menu's real code on a pretend phone: see menu.sh */
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -66,8 +66,9 @@ static void video_sync(struct udevice *d, int f)
 static int env_set(const char *n, const char *v) { if (!strcmp(n, "os")) strcpy(os, v); return 0; }
 static ulong env_get_hex(const char *n, ulong d) { return 4096; }
 static void *map_sysmem(ulong a, ulong l) { return (void *)a; }
-/* a pretend power chip. Four channels lead to its power keys (0x008): one another
- * processor's, two ours (the later one counts), and one for something else. */
+/* a pretend power chip: four channels lead to its power keys (0x008), one
+ * belongs to another processor, two are ours (the last one counts) and one is
+ * for something else */
 static u8 spare = 0x81, data; static int status, writes;
 static const struct { int ch, ppid, owner; } chans[] = { { 5, 8, 1 }, { 9, 8, 0 }, { 10, 0xc0, 0 }, { 18, 8, 0 }, { 40, 8, 2 } };
 static int chan(int ch) { for (int i = 0; i < ARRAY_SIZE(chans); i++) if (chans[i].ch == ch) return i; return -1; }
