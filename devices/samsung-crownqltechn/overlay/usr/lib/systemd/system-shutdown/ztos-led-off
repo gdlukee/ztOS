@@ -1,0 +1,7 @@
+#!/bin/sh
+# the light stayed on through restarts until ztOS was up again, because its chip
+# keeps the last colour. systemd runs this at the very end of a shutdown
+L=${T_LED:-/sys/class/leds/rgb:status}
+[ -w "$L/brightness" ] || exit 0
+echo none > "$L/trigger"
+echo 0 > "$L/brightness"
