@@ -72,12 +72,12 @@ not tried yet: SMS, GPS.
 ## keeping up with ztOS
 
 `main` is a copy of the main ztOS repo, and the Note9 work is on
-`starqltechn-port`. to bring in what's new:
+`crownqltechn-port`. to bring in what's new:
 
 ```sh
 git remote add upstream https://github.com/Zerone-Laboratories/ztOS.git  # once
 git fetch upstream
-git switch starqltechn-port
+git switch crownqltechn-port
 git merge upstream/main
 ```
 
