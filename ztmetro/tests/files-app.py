@@ -1,4 +1,4 @@
-"""Runs inside power-menu.sh's box (APPS="ztfiles chat-app.py"): the Files app
+"""Runs inside box.sh's box (APPS="ztfiles chat-app.py"): the Files app
 on a home folder of its own, and Files as the chooser of another app."""
 import os, shutil, subprocess, sys, time
 OUT, HOME = "/tmp/out", "/tmp/home"

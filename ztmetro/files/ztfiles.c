@@ -3,8 +3,8 @@
  * Files: everything the phone's user can reach, and what one does with it.
  *
  * Tap a folder to go in, a file to open it; hold either for a menu (rename,
- * move, copy, delete...). "select" takes several at once. move and copy pick
- * things up; "put here" in another folder sets them down. delete goes to the
+ * move, copy, delete...). "select" takes several at once. Move and copy pick
+ * things up; "put here" in another folder sets them down. Delete goes to the
  * trash, in places, from where it can be put back (fileops.h does the work, on
  * a thread, and never replaces a file).
  *
@@ -109,7 +109,7 @@ static bool in_trash(void) {
 	return trash[0] && !strcmp(location, trash);
 }
 
-/* may the other app take this file? FILTER: "g:*.png|m:image/ *", or "" */
+/* May the other app take this file? FILTER: "g:*.png|m:image/ *", or "" */
 static bool pick_takes(const char *name) {
 	if (!pick_filter || !pick_filter[0] || pick_all) return true;
 	char **wanted = g_strsplit(pick_filter, "|", -1);
@@ -197,7 +197,7 @@ static void go_to(const char *path, int dir) {
 	}
 }
 
-/* is there anywhere to go up to? the home folder's own parent is reached by
+/* Is there anywhere to go up to? The home folder's own parent is reached by
  * places, "the whole phone"; back from home leaves the app. */
 static bool can_go_up(void) {
 	return strcmp(location, "/") && !in_trash();
@@ -212,7 +212,7 @@ static void go_parent(void) {
 	go_to(in_trash() ? home : parent, -1);
 }
 
-/* a path as one says it: home, home/Pictures, the trash */
+/* A path as one says it: home, home/Pictures, the trash */
 static const char *path_said(const char *path, char out[PATH_SIZE]) {
 	size_t n = strlen(home);
 	if (trash[0] && !strcmp(path, trash)) return "trash";
@@ -256,7 +256,7 @@ static void *work_run(void *data) {
 	return NULL;
 }
 
-/* takes `paths` over. */
+/* Takes `paths` over. */
 static void work_start(enum work_kind kind, GPtrArray *paths, const char *dest) {
 	if (work.running || !paths || !paths->len) {
 		if (paths) g_ptr_array_unref(paths);
@@ -311,7 +311,7 @@ static void work_tick(void) {
 	zmc_redraw();
 }
 
-/* what an action is for: the selection, or the one thing held. */
+/* What an action is for: the selection, or the one thing held. */
 static GPtrArray *targets(void) {
 	GPtrArray *out = g_ptr_array_new_with_free_func(g_free);
 	char path[PATH_SIZE];
