@@ -11,6 +11,7 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <glob.h>
 #include <linux/input-event-codes.h>
 #include <math.h>
 #include <signal.h>
@@ -932,21 +933,55 @@ static char *nm_field(char **cursor) {
 	"awk 'n { n = 0; if ($0 == ENVIRON[\"S\"]) { print u; exit } next } length($0) == 36 { u = $0; n = 1 }'); "
 #define WIFI_SAVED_RAW "p=$(nmcli -t -f UUID,TYPE connection show 2>/dev/null | sed -n 's/:802-11-wireless$//p'); " \
 	"[ -n \"$p\" ] && nmcli -e no -g connection.uuid,802-11-wireless.ssid connection show $p 2>/dev/null"
-#define WIFI_QUERY "nmcli radio wifi 2>/dev/null; echo @list; " \
-	"nmcli -t -f IN-USE,SSID,SIGNAL,SECURITY device wifi list 2>/dev/null; echo @known; " \
+#define WIFI_ASK(rescan) "nmcli radio wifi 2>/dev/null; echo @list; " \
+	"nmcli -t -f IN-USE,SSID,SIGNAL,SECURITY device wifi list" rescan " 2>/dev/null; echo @known; " \
 	"p=$(nmcli -t -f UUID,TYPE connection show 2>/dev/null | sed -n 's/:802-11-wireless$//p'); " \
 	"[ -n \"$p\" ] && nmcli -g connection.uuid,802-11-wireless.ssid connection show $p 2>/dev/null | " \
 	"awk 'n { n = 0; print; next } length($0) == 36 { n = 1 }'"
+/* what NetworkManager has from before comes at once, a new search takes seconds */
+#define WIFI_FIRST	"\n@first\n"
+#define WIFI_QUERY	WIFI_ASK("")
+#define WIFI_QUERY_TWICE	WIFI_ASK(" --rescan no") "; echo; echo @first; " WIFI_ASK("")
 
 static void bt_summary(char *out, size_t size);	/* Bluetooth, below */
 static void wifi_net_ask(void);
 static FILE *wifi_pipe;
-static char wifi_buf[16384];
-static size_t wifi_len;
+static char wifi_buf[32768];
+static size_t wifi_len, wifi_from;	/* (from: where the second answer starts) */
+static int wifi_menu = -1;	/* the network whose menu is open */
+
+/* whether the radio is on, from the kernel: known at once, until the answer */
+static void wifi_guess(void) {
+	glob_t g;
+	if (glob("/sys/class/rfkill/rfkill*", 0, NULL, &g) != 0) return;
+	for (size_t i = 0; i < g.gl_pathc; i++) {
+		char path[300], word[16] = "";
+		snprintf(path, sizeof(path), "%s/type", g.gl_pathv[i]);
+		FILE *f = fopen(path, "r");
+		if (f) {
+			if (fscanf(f, "%15s", word) != 1) word[0] = 0;
+			fclose(f);
+		}
+		if (strcmp(word, "wlan") != 0) continue;
+		snprintf(path, sizeof(path), "%s/state", g.gl_pathv[i]);
+		int state;
+		if ((f = fopen(path, "r"))) {
+			if (fscanf(f, "%d", &state) == 1) app.wifi_on = state == 1;
+			fclose(f);
+		}
+		break;
+	}
+	globfree(&g);
+}
 
 static void wifi_parse(char *text) {
 	int section = 0, n_known = 0;
 	static char known[48][64];
+	char held[64] = "";	/* the network whose menu is open: it can move in the list */
+	if (wifi_menu >= 0 && wifi_menu < app.n_networks) {
+		snprintf(held, sizeof(held), "%s", app.networks[wifi_menu].ssid);
+	}
+	wifi_menu = -1;
 	app.n_networks = 0;
 	app.wifi_on = false;
 	for (char *line = strtok(text, "\n"); line; line = strtok(NULL, "\n")) {
@@ -982,6 +1017,9 @@ static void wifi_parse(char *text) {
 		}
 	}
 	if (!app.wifi_on) app.n_networks = 0;
+	for (int i = 0; held[0] && i < app.n_networks; i++) {
+		if (strcmp(app.networks[i].ssid, held) == 0) wifi_menu = i;
+	}
 }
 
 /* The network being joined with a password just typed, and that password. */
@@ -992,13 +1030,21 @@ static void wifi_ready(int fd, void *data) {
 	ssize_t n = read(fd, wifi_buf + wifi_len, sizeof(wifi_buf) - 1 - wifi_len);
 	if (n > 0) {
 		wifi_len += (size_t)n;
+		wifi_buf[wifi_len] = 0;
+		char *first = wifi_from ? NULL : strstr(wifi_buf, WIFI_FIRST);
+		if (first) {
+			*first = 0;
+			wifi_from = first + strlen(WIFI_FIRST) - wifi_buf;
+			wifi_parse(wifi_buf);
+			zmc_redraw();
+		}
 		if (wifi_len < sizeof(wifi_buf) - 1) return;	/* more to come */
 	}
 	zmc_watch_fd(fd, NULL, NULL);
 	pclose(wifi_pipe);
 	wifi_pipe = NULL;
 	wifi_buf[wifi_len] = 0;
-	wifi_parse(wifi_buf);
+	wifi_parse(wifi_buf + wifi_from);
 	app.wifi_loading = false;
 	app.wifi_status[0] = 0;
 	if (wifi_joining[0]) {
@@ -1018,14 +1064,29 @@ static void wifi_ready(int fd, void *data) {
 	zmc_redraw();
 }
 
+/* An answer nobody waits for any more: read to its end, so what it runs can finish. */
+static void wifi_unwanted(int fd, void *data) {
+	char skip[4096];
+	if (read(fd, skip, sizeof(skip)) > 0) return;
+	zmc_watch_fd(fd, NULL, NULL);
+	pclose(data);
+}
+
 /* Ask again, after running `first` (a shell command, or NULL). */
 static void wifi_refresh(const char *first) {
-	if (wifi_pipe) return;	/* an answer is already on its way */
-	char command[2600];
-	snprintf(command, sizeof(command), "%s%s" WIFI_QUERY, first ? first : "", first ? "; " : "");
+	if (wifi_pipe) {
+		if (!first) return;	/* an answer is already on its way */
+		/* something to do: it doesn't wait for the search */
+		zmc_watch_fd(fileno(wifi_pipe), NULL, NULL);
+		zmc_watch_fd(fileno(wifi_pipe), wifi_unwanted, wifi_pipe);
+		wifi_pipe = NULL;
+		zmc_busy(false);
+	}
+	char command[4000];
+	snprintf(command, sizeof(command), "%s%s" WIFI_QUERY_TWICE, first ? first : "", first ? "; " : "");
 	wifi_pipe = popen(command, "r");
 	if (!wifi_pipe) return;
-	wifi_len = 0;
+	wifi_len = wifi_from = 0;
 	app.wifi_loading = true;
 	zmc_watch_fd(fileno(wifi_pipe), wifi_ready, NULL);
 	zmc_busy(true);
@@ -2265,7 +2326,6 @@ static double draw_display(cairo_t *cr) {
 
 /* The network a held row's menu is for (-1: none), and the one the details
  * page shows. */
-static int wifi_menu = -1;
 static char wifi_net[64], wifi_net_info[400];
 static bool wifi_net_auto = true, wifi_net_random;
 static bool wifi_net_again;	/* asked for while an answer was still coming */
@@ -2480,6 +2540,9 @@ static void bt_tick(void) {
 }
 
 static double draw_wifi(cairo_t *cr) {
+	static bool drawn;	/* (it slides in before anything was asked) */
+	if (!drawn && !wifi_len) wifi_guess();
+	drawn = true;
 	double y = zmc_header(cr, "Wi-Fi");
 	y = zmc_switch(cr, y, "Wi-Fi networking", app.wifi_on, ACT_WIFI_RADIO);
 	y = zmc_switch(cr, y, "Suspend Wi-Fi on sleep", app.wifi_suspend, ACT_WIFI_SUSPEND);
@@ -2491,7 +2554,7 @@ static double draw_wifi(cairo_t *cr) {
 	if (!app.wifi_on) {
 		return y;
 	}
-	if (app.wifi_loading && app.n_networks == 0) {
+	if ((app.wifi_loading || !wifi_len) && app.n_networks == 0) {
 		cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
 		zmc_text(cr, "looking for networks…", FONT_REGULAR, 13.5, MARGIN, y, 0);
 		return y + 40;
@@ -3912,7 +3975,7 @@ static void activate(int action, int arg) {
 			if (system("nmcli radio wifi on 2>/dev/null &") != 0) {}
 		}
 		app.wifi_on = !app.wifi_on;
-		wifi_refresh(app.wifi_on ? "sleep 3" : NULL);
+		wifi_refresh(app.wifi_on ? "sleep 3" : "sleep .5");
 		break;
 	case ACT_WIFI_SUSPEND:
 		app.wifi_suspend = !app.wifi_suspend;
@@ -4626,6 +4689,7 @@ static void arrived(int page) {
 		if (hs.job > 0) zmc_every(1000, hs_tick);	/* (left while it was turning on or off) */
 	}
 	if (page == PAGE_WIFI) {
+		if (!wifi_pipe) wifi_guess();
 		wifi_refresh(NULL);
 	} else if (page == PAGE_PERF) {
 		perf_load();
@@ -4725,7 +4789,6 @@ int main(int argc, char **argv) {
 	}
 	if (argc == 2 && page_named(argv[1]) >= 0) {
 		int page = page_named(argv[1]);
-		if (page == PAGE_WIFI) wifi_load();
 		if (page == PAGE_INSTALLED_APPS) installed_load();
 		if (page == PAGE_DROIDLOOM) droidloom_load();
 		if (page >= PAGE_HOTSPOT && page <= PAGE_HOTSPOT_SETUP) hs_open(true);
