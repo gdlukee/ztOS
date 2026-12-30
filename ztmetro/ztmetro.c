@@ -587,6 +587,7 @@ struct touch_point {
 	double gx, gy;		/* where on that tile it took hold */
 	int badge;		/* 1 unpin, 2 resize: the button it went down on */
 	bool press_shown;	/* its tile or row has leant in (PRESS_DELAY_MS) */
+	bool osk_wanted;	/* on a field: the keyboard, once it lifts */
 };
 
 /* ---- the on-screen keyboard's keys ---------------------------------------- */
@@ -1203,6 +1204,9 @@ struct zt_server {
 	double client_tap_y;		/* below the status bar, in screen points, unlifted */
 	bool osk_pending;		/* a field asked by itself: shown at the next tap */
 	uint32_t osk_pending_tap;	/* the last tap there had been by then */
+	bool osk_put_away;		/* by hand, its field still in use: a tap on the field brings it back */
+	struct wl_event_source *osk_tap_timer;	/* (osk_tap_wait) */
+	double osk_field_y, osk_field_h; /* where the tap was that brought it up, and the app's height then */
 	/* Hyperscan: the search button's search over apps, settings, files
 	 * and the web (see hyper_open) */
 	bool hyper;
@@ -11133,6 +11137,7 @@ static void osk_show(struct zt_server *server, bool visible) {
         server->osk_cursor_touch = NULL;
     }
     server->osk_trackpad = false;
+	if (visible) server->osk_put_away = false;
 	server->osk_visible = visible;
 	server->osk_pressed = -1;
 	if (server->width > 0) {
@@ -11156,6 +11161,7 @@ static void osk_show(struct zt_server *server, bool visible) {
 	/* the keyboard over the app, the app lifted if it must be (a terminal is
 	 * given the room instead) */
 	if (server->shown) {
+		server->shown->osk_seen_h = 0;	/* (the same height again is news too) */
 		app_configure(server, server->shown);
 	}
 	osk_lift(server);
@@ -14827,6 +14833,8 @@ static void text_input_commit(struct wl_listener *listener, void *data) {
 	struct zt_text_input *ti = wl_container_of(listener, ti, commit);
 	struct zt_server *server = ti->server;
 	if (!(ti->input->current.features & WLR_TEXT_INPUT_V3_FEATURE_CURSOR_RECTANGLE) || !server->shown) {
+static void osk_show_tapped(struct zt_server *server);
+static int osk_tap_wait(struct zt_server *server);
 		return;
 	}
 	struct wlr_box *r = &ti->input->current.cursor_rectangle;
@@ -14834,14 +14842,14 @@ static void text_input_commit(struct wl_listener *listener, void *data) {
 	/* the line being typed on, and a little below for the box around it;
 	 * in screen points, for a window shown smaller than it is (app_fit) */
 	double fdx, bottom = (r->y + r->height - geo->y + 8) * app_draw_fit(server, server->shown, &fdx);
-	if (server->osk_pending && server->client_tap_ms != server->osk_pending_tap &&
+	if (server->osk_pending && !osk_tap_wait(server) && server->client_tap_ms != server->osk_pending_tap &&
 			now_ms() - server->client_tap_ms <= OSK_ANSWER_MS) {
 		/* another tap after the one that opened the chat, and the box
 		 * reacts: it was touched. (its position can't be trusted,
 		 * Telegram's was off by 120 points in a window that had
 		 * moved) */
 		server->osk_pending = false;
-		osk_show(server, true);
+		osk_show_tapped(server);
 	}
 	if (bottom != server->osk_box_bottom) {
 		server->osk_box_bottom = bottom;
@@ -14859,10 +14867,66 @@ static void text_input_commit(struct wl_listener *listener, void *data) {
  * opens. only show the keyboard when the box itself is tapped, so the chat
  * can be read first */
 static bool osk_tap_counts(struct zt_server *server, struct zt_text_input *ti) {
+/* where the cursor of the field in use is, below the status bar in screen points */
+static bool osk_field(struct zt_server *server, struct zt_text_input *ti, double *top, double *bottom) {
+	if (!server->shown || !ti || !(ti->input->current.features & WLR_TEXT_INPUT_V3_FEATURE_CURSOR_RECTANGLE)) {
+		return false;
+	}
+	struct wlr_box *r = &ti->input->current.cursor_rectangle;
+	struct wlr_box *geo = &server->shown->xdg_toplevel->base->geometry;
+	double fdx, fit = app_draw_fit(server, server->shown, &fdx);
+	*top = (r->y - geo->y) * fit;
+	*bottom = (r->y + r->height - geo->y) * fit;
+	return true;
+}
+
+static double app_bottom(struct zt_server *server) {
+	double fdx, fit = app_draw_fit(server, server->shown, &fdx);
+	return server->shown->xdg_toplevel->base->geometry.height * fit;
+}
+
+/* up, for the tap just made */
+static void osk_show_tapped(struct zt_server *server) {
+	server->osk_field_y = server->client_tap_y;
+	server->osk_field_h = app_bottom(server);
+	osk_show(server, true);
+}
+
+/* Firefox acts on a tap 300 ms later, in case it becomes a double tap. made
+ * shorter before that, it took a tap on its address bar for one on the page,
+ * and the keyboard went away again */
+static int osk_tap_wait(struct zt_server *server) {
+	static const char *const ids[] = { "firefox", "librewolf", "waterfox", "mozilla", NULL };
+	const char *id = server->shown ? server->shown->xdg_toplevel->app_id : NULL;
+	for (int i = 0; id && ids[i]; i++) {
+		if (strcasestr(id, ids[i])) return 450;
+	}
+	return 0;
+}
+
+static int osk_tap_fired(void *data) {
+	struct zt_server *server = data;
+	if (server->osk_pending && server->shown) {	/* (else the app let go of the field) */
+		server->osk_pending = false;
+		server->osk_box_bottom = server->client_tap_y + 36;
+		osk_show_tapped(server);
+	}
+	return 0;
+}
+
 	const char *id = server->shown ? server->shown->xdg_toplevel->app_id : NULL;
 	if (!id || (!strcasestr(id, "telegram") && !strcasestr(id, "ayugram")) || !ti ||
 			!(ti->input->current.features & WLR_TEXT_INPUT_V3_FEATURE_CURSOR_RECTANGLE)) {
 		return true;
+	}
+	if (server->osk_put_away) {
+		/* only the field itself: where it was tapped before (it may move with
+		 * the app's bottom), or where the app says it is. Telegram's is some
+		 * 50 points off after its window changed size */
+		double y = server->client_tap_y, top, bottom;
+		double moved = app_bottom(server) - server->osk_field_h;
+		return ti && (fabs(y - server->osk_field_y) < 28 || fabs(y - server->osk_field_y - moved) < 28 ||
+			(osk_field(server, ti, &top, &bottom) && y > top - 24 && y < bottom + 24));
 	}
 	struct wlr_box *r = &ti->input->current.cursor_rectangle;
 	struct wlr_box *geo = &server->shown->xdg_toplevel->base->geometry;
@@ -14886,9 +14950,21 @@ static void text_input_enable(struct wl_listener *listener, void *data) {
 	struct zt_text_input *ti = wl_container_of(listener, ti, enable);
 	struct zt_server *server = ti->server;
 	if (server->shown) {
+/* the user put the keyboard away. the app isn't told, so it won't ask for it
+ * again while the same field is in use: watch for a tap on the field */
+static void osk_dismiss(struct zt_server *server) {
+	struct zt_text_input *ti = text_input_on(server);
+	osk_show(server, false);
+	if (ti) {
+		server->osk_put_away = server->osk_pending = true;
+		server->osk_pending_tap = server->client_tap_ms;
+	}
+}
+
 		server->shown->text_input = true;
 	}
 	if (now_ms() - server->client_tap_ms > OSK_TAP_MS || !osk_tap_counts(server, ti)) {
+	server->osk_put_away = false;	/* (another field, or the same one asked for again) */
 		server->osk_pending = true;
 		server->osk_pending_tap = server->client_tap_ms;
 		return;
@@ -14899,12 +14975,12 @@ static void text_input_enable(struct wl_listener *listener, void *data) {
 		 * was, and a line below it is kept in view */
 		server->osk_box_bottom = server->client_tap_y + 36;
 	}
-	osk_show(server, true);
+	osk_show_tapped(server);
 }
 
 static void text_input_disable(struct wl_listener *listener, void *data) {
 	struct zt_text_input *ti = wl_container_of(listener, ti, disable);
-	ti->server->osk_pending = false;
+	ti->server->osk_pending = ti->server->osk_put_away = false;
 	if (!ti->server->osk_terminal) {
 		osk_show(ti->server, false);
 	}
@@ -15615,7 +15691,7 @@ static void nav_activate(struct zt_server *server, int index) {
 	}
 	if (index == NAV_SEARCH && server->osk_visible) {
 		wlr_log(WLR_INFO, "nav: search while the keyboard is up (keyboard dismissed)");
-		osk_show(server, false);
+		osk_dismiss(server);
 		return;
 	}
 	if (server->hyper && index != NAV_SEARCH) {
@@ -15694,7 +15770,7 @@ static void nav_hold(struct zt_server *server, int index) {
 		/* held: the keyboard, for an app that does not ask for it */
 		wlr_log(WLR_INFO, "nav: long press on search (keyboard toggle)");
 		if (server->shown && !server->hyper) {
-			osk_show(server, !server->osk_visible);
+			if (server->osk_visible) osk_dismiss(server); else osk_show(server, true);
 		}
 	}
 }
@@ -18964,10 +19040,10 @@ static void touch_begin(struct zt_server *server, int32_t id, double px, double 
 		server->client_tap_ms = now_ms();
 		server->client_tap_y = y + server->app_lift - area_y(server);
 		if (server->osk_pending && osk_tap_counts(server, text_input_on(server))) {
-			/* a field the page focused by itself: now the user is in it */
-			server->osk_pending = false;
-			server->osk_box_bottom = server->client_tap_y + 36;
-			osk_show(server, true);
+			/* a field the page focused by itself: now the user is in it.
+			 * shown once the app has had the whole tap, as it gets
+			 * shorter for the keyboard (osk_tap_wait) */
+			p->osk_wanted = true;
 		}
 	}
 }
@@ -19860,6 +19936,14 @@ static void touch_end(struct zt_server *server, int32_t id, uint32_t time, bool 
 	default:
 		break;
 	}
+		if (p->osk_wanted && !cancelled && hypot(p->x - p->x0, p->y - p->y0) < 12) {
+			int wait = osk_tap_wait(server);
+			if (wait && server->osk_tap_timer) {
+				wl_event_source_timer_update(server->osk_tap_timer, wait);
+			} else {
+				osk_tap_fired(server);
+			}
+		}
 	p->used = false;
 	if (server->rot_phase == ROT_IDLE && rot_target(server) != server->orient) {
 		damage(server);	/* a turn waiting for the finger to lift: the next frame makes it */
@@ -20749,6 +20833,8 @@ static void ctl_command(struct zt_server *server, char *line) {
 		nav_activate(server, NAV_BACK);	/* as the nav bar's back pressed */
 	} else if (!strcmp(line, "touchmap open")) {
 		tm_open(server);
+	} else if (!strcmp(line, "nav search")) {
+		nav_activate(server, NAV_SEARCH);
 	} else if (!strcmp(line, "touchmap close")) {
 		tm_close(server);
 	} else if (!strcmp(line, "deadspots clear")) {
@@ -27401,6 +27487,7 @@ int main(int argc, char *argv[]) {
 	server.poweroff_exec_timer = wl_event_loop_add_timer(server.loop, poweroff_exec_fired, &server);
 	server.poweroff_bounce_timer = wl_event_loop_add_timer(server.loop, poweroff_bounce_fired, &server);
 	uevent_init(&server);
+	server.osk_tap_timer = wl_event_loop_add_timer(server.loop, osk_tap_fired, &server);
 	wl_event_loop_add_signal(server.loop, SIGHUP, reload, &server);
 	server.launch_timer = wl_event_loop_add_timer(server.loop, launch_timed_out, &server);
 	server.volume_timer = wl_event_loop_add_timer(server.loop, volume_hide, &server);
