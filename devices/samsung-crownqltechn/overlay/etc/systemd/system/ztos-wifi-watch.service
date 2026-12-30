@@ -1,0 +1,13 @@
+[Unit]
+Description=Connect Wi-Fi again when the router stops answering
+After=NetworkManager.service
+Wants=NetworkManager.service
+
+[Service]
+ExecStart=/usr/local/libexec/ztos-wifi-watch
+Restart=on-failure
+RestartSec=30
+Nice=10
+
+[Install]
+WantedBy=multi-user.target

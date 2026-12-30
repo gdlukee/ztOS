@@ -1,0 +1,44 @@
+#!/bin/bash
+# Wi-Fi can stay "connected" while nothing gets through: the router renews its
+# key, the phone's answers don't arrive, and the router drops the phone without
+# saying so. this asks the router every 20 seconds if it still hears the phone,
+# and connects again after three silent rounds, like tapping the network does.
+set -u
+EVERY=${ZTOS_WIFI_EVERY:-20} SILENT=3
+quiet=0 pause=0 next=0
+
+# yes, no or - (not connected, or it is the hotspot: there is no router to ask)
+heard() {
+	local gw state i
+	gw=$(ip -4 route show default dev "$1" 2>/dev/null | awk '{ print $3; exit }')
+	[ -n "$gw" ] || { echo -; return; }
+	ping -q -c1 -W2 -I "$1" "$gw" >/dev/null 2>&1 && { echo yes; return; }
+	# some routers ignore a ping, but none ignores being asked for its address
+	for i in 1 2 3 4 5 6 7; do
+		state=$(ip neigh show "$gw" dev "$1" | awk '{ print $NF }')
+		case $state in
+		REACHABLE|PERMANENT|NOARP) echo yes; return ;;
+		FAILED|INCOMPLETE|"") echo no; return ;;
+		esac
+		sleep 2	# (it is being asked)
+	done
+	echo no
+}
+
+while sleep "$EVERY"; do
+	dev=${ZTOS_WIFI_DEV:-$(cd /sys/class/net && for d in */phy80211; do echo "${d%/*}"; break; done)}
+	[ -e "/sys/class/net/$dev" ] || continue
+	case $(heard "$dev") in
+	yes) quiet=0 pause=0 next=0; continue ;;
+	-) quiet=0; continue ;;
+	esac
+	quiet=$((quiet + 1))
+	[ $quiet -ge $SILENT ] && [ $SECONDS -ge $next ] || continue
+	uuid=$(nmcli -g GENERAL.CON-UUID device show "$dev" 2>/dev/null)
+	[ -n "$uuid" ] || continue
+	echo "the router doesn't answer, connecting again"
+	nmcli -w 30 connection up uuid "$uuid" ifname "$dev" >/dev/null 2>&1 || echo "that didn't work"
+	# it may be the router itself: 1 minute until the next try, then 2, 4 and up to 16
+	pause=$((pause ? pause * 2 : 60)); [ $pause -le 960 ] || pause=960
+	next=$((SECONDS + pause)) quiet=0
+done
