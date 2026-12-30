@@ -1,72 +1,78 @@
 # ztOS on the Samsung Galaxy Note9, Snapdragon (crownqltechn)
 
-Mainline Linux on the Snapdragon 845 Note9, currently on ztOS 0.2.3. It follows
-the [main ztOS repo](https://github.com/Zerone-Laboratories/ztOS) and started from
-the [Galaxy S9 port](../samsung-starqltechn/README.md). Everything here was tried
-on one phone, an **SM-N9600**. It's a work in progress, so don't expect a
-daily driver yet.
+mainline Linux on the Snapdragon 845 Note9. it's based on the
+[main ztOS repo](https://github.com/Zerone-Laboratories/ztOS), currently
+0.2.3-BETA-1.3. the first files for this phone came from Davitekk's
+[Snapdragon S9 port](../samsung-starqltechn/README.md), which isn't in the main
+repo yet.
 
-> **There's no install guide yet, and please don't follow the S9's one on a
-> Note9.** `scripts/`, `docker/` and `userspace/` here are still straight
-> copies from the S9. The partitions aren't the same (user data is `sda29`
-> here, `sda28` on the S9), and the flashing scripts only accept an S9 recovery.
+everything here was tried on one phone, an **SM-N9600** with 6 GB of RAM. it's
+usable, but still a work in progress.
 
-## What works
+> **there's no install guide yet, and please don't follow the S9's one on a
+> Note9.** `scripts/`, `docker/` and `userspace/` are still straight copies from
+> the S9. the partitions aren't the same, and the flashing scripts only accept an
+> S9 recovery.
 
-| Part | Status | Notes |
+## what works
+
+| part | status | notes |
 |---|---|---|
-| Boot | Works | Samsung's bootloader, then U-Boot, then the kernel |
-| Display | Works | S6E3HA8, 1440x2960 |
-| Touchscreen | Works | the `s6sy761` driver |
-| Memory | Works | All 6 GB (U-Boot only passed on the S9's 4). The 8 GB model would also show 6 for now |
-| GPU | Seems to work | Smooth, but acceleration was never properly checked |
-| Vibration | Works | All patterns feel the same |
-| Wi-Fi | Works | BCM4361. Wi-Fi Direct is turned off, see below |
-| Bluetooth | Partial | Pairing works with `bluetoothctl`; the page in Settings doesn't |
-| SIM, 4G | Works | |
-| Calls | Works | Sound both ways. The screen turns off at your ear |
-| Speakers | Works | The bottom one sounds a bit muffled. **No speaker protection, so start quiet** |
-| Headphones (3.5 mm) | Works | |
-| Microphones | Works | Top and bottom |
-| Sensors | Works | Accelerometer, light, proximity, magnetometer, compass |
-| Screen rotation | Works | Some apps always stay upright, see below |
-| Boot screen | Works | The ztOS logo with a live list of what's starting |
-| Battery level | Works | |
-| Charging | Partial | Between 0.5 and 1.2 A so far, no fast charging |
-| Notification light | Works | Red while charging, green when full, blinks red when low |
-| Sleep | Not working | The screen turns off but the phone never really sleeps, so the battery drains |
-| USB | Mostly works | The computer sees the phone (USB 2.0). It started working by itself, nobody knows why yet. The phone doesn't hand out an address, so no network over the cable for now |
-| Android apps | Works | Through Waydroid. Android calls itself a Galaxy S21, that's ztOS's own setting |
-| S Pen | Not started | |
-| Cameras | Not started | No mainline drivers for them |
+| start menu | works | picks ztOS or Android, recovery or Download mode, see [`dualboot/`](dualboot/README.md) |
+| display | works | S6E3HA8, 1440x2960, smooth brightness. a short grey flicker was seen once while changing it |
+| touchscreen | works | the `s6sy761` driver |
+| memory | works | all 6 GB. the 8 GB model would also show 6 for now |
+| GPU | seems to work | smooth, but acceleration was never properly checked |
+| vibration | works | all patterns feel the same |
+| Wi-Fi | works | BCM4361. Wi-Fi Direct is off, see below |
+| Bluetooth | partial | pairing works with `bluetoothctl`, the page in Settings doesn't |
+| SIM, 4G | works | the signal comes back after the tray was out |
+| calls | works | sound both ways, also when they come in with the screen off. the screen turns off at your ear |
+| speakers | works | the bottom one sounds a bit muffled. **there's no speaker protection, so start quiet** |
+| headphones (3.5 mm) | works | |
+| microphones | works | top and bottom |
+| sensors | works | accelerometer, light, proximity, magnetometer, compass |
+| screen rotation | works | some apps always stay upright |
+| battery | works | level and temperature |
+| charging | partial | up to 1.5 A from a wall charger and 0.5 A from a computer, less when warm or cold. the wall charger still needs a proper test. no fast charging |
+| notification light | works | red while charging, green when full, blinks red when low |
+| power off, restart | works | |
+| sleep | not working | the screen turns off but the phone never fully sleeps, so the battery drains |
+| USB | partial | the computer sees the phone (USB 2.0), but it doesn't hand out an address, so there's no network over the cable |
+| Android apps | works | through Waydroid. Android calls itself a Galaxy S21, that's ztOS's own setting |
+| microSD | unknown | the only card tried was broken |
+| S Pen | not started | |
+| cameras | not started | there are no mainline drivers for them |
 
-Not tried yet: SMS, GPS, microSD.
+not tried yet: SMS, GPS.
 
-## What's different from the S9
+## what's different from the S9
 
-- **Sensors** get their power from PM8998 GPIO 1, not TLMM GPIO 8.
-- **Speaker amps** are MAX98512 rev B, with some registers moved around. The
-  fix is [`max98512-revb.patch`](kernel/max98512-revb.patch).
-- **24-bit sound plays very quietly**, and I don't know why yet. A
+- **sensors** get their power from PM8998 GPIO 1. on the S9 it's TLMM GPIO 8.
+- **speaker amps** are MAX98512 rev B, with some registers moved around. the fix
+  is [`max98512-revb.patch`](kernel/max98512-revb.patch).
+- **24-bit sound plays very quietly**, and the cause isn't known yet. a
   [WirePlumber rule](phone/home/luke/.config/wireplumber/wireplumber.conf.d/51-note9-speakers.conf)
   keeps everything at 16-bit.
-- **Wi-Fi Direct is off.** Its setup timed out every time Wi-Fi came back on,
-  and froze the screen for 1.5 seconds on wake-up. One
-  [driver option](phone/etc/modprobe.d/note9-wifi-direct-off.conf) fixes it.
+- **Wi-Fi Direct is off.** its setup timed out every time Wi-Fi came back on, and
+  froze the screen for 1.5 seconds on wake-up. a
+  [driver option](phone/etc/modprobe.d/note9-wifi-direct-off.conf) turns it off.
+- **the display only shows a new picture when it's told to**, so the boot screen
+  asks for a refresh whenever its list changes.
+- **screen rotation** has [its own helper](overlay/usr/local/bin/zrn-iio-orient).
+  the sensor sits a quarter turn round in this phone, so upright reads as
+  "left-up". the helper only uses it while the screen is on and rotation isn't
+  locked, and it also watches the proximity sensor during calls.
+- **call sound** is device 11, and 6 on the S9
+  ([`q6voiced.conf`](overlay/usr/share/q6voiced/q6voiced.conf)).
+- **charging** speed is set by
+  [a small service](overlay/usr/local/sbin/ztos-note9-charge) whenever a cable
+  goes in, and stays under the limits in Samsung's device tree.
 
-- **The display only shows a new picture when it's told to**, so the boot
-  screen has to ask for a refresh whenever its list changes.
-- **Screen rotation** has [its own helper](overlay/usr/local/bin/zrn-iio-orient).
-  It only uses the motion sensor while the screen is on and rotation isn't locked.
-  The sensor sits a quarter turn round in this phone, so upright reads as "left-up".
-- **Call sound** is device 11 here, not 6 as on the S9
-  ([`q6voiced.conf`](overlay/usr/share/q6voiced/q6voiced.conf)). The rotation
-  helper also handles the proximity sensor, and only during calls.
+## keeping up with ztOS
 
-## Keeping up with ztOS
-
-`main` here is an untouched copy of the main ztOS repo, and the Note9 work is on
-`starqltechn-port`. To bring in what's new:
+`main` is a copy of the main ztOS repo, and the Note9 work is on
+`starqltechn-port`. to bring in what's new:
 
 ```sh
 git remote add upstream https://github.com/Zerone-Laboratories/ztOS.git  # once
@@ -75,35 +81,39 @@ git switch starqltechn-port
 git merge upstream/main
 ```
 
-Then build an update for the phone, see [`update/`](update/README.md).
+then build an update for the phone, see [`update/`](update/README.md).
 
-## What's where
+anything that helps other phones too goes to the main repo as its own small pull
+request, starting from `upstream/main`.
+
+## what's where
 
 | | |
 |---|---|
-| [`kernel/`](kernel/) | The Note9 device tree, the kernel config and the patches |
-| [`boot/`](boot/) | Builds the boot image |
-| [`initramfs/`](initramfs/) | The first bit of Linux that runs, which finds the system |
-| [`phone/`](phone/) | Settings changed on the phone itself. The build doesn't install these yet |
-| [`update/`](update/) | Updates a phone that already runs ztOS, with an undo |
-| `overlay/`, `vendor/` | Mostly the S9's, and they work here too |
+| [`kernel/`](kernel/) | the device tree, the kernel config and the patches |
+| [`boot/`](boot/) | builds the boot image, with U-Boot and its patches |
+| [`dualboot/`](dualboot/README.md) | the start menu, and the tools that put ztOS and Android in one boot image |
+| [`initramfs/`](initramfs/) | the first bit of Linux that runs, which finds the system |
+| [`update/`](update/README.md) | updates a phone that already runs ztOS, with an undo |
+| [`battery/`](battery/) | writes down where the battery goes, and tests the charging |
+| [`phone/`](phone/) | settings changed on the phone itself. the build doesn't install these yet |
+| `overlay/`, `vendor/` | system files. many are the S9's, and they work here too |
 
-`sdm845-samsung-crownqltechn.dts` is the device tree to edit, and
-`.built.dts` is a copy of what was really compiled. For now, changes have to
-go into both.
+`sdm845-samsung-crownqltechn.dts` is the device tree to edit, and `.built.dts` is
+a copy of what was really compiled. for now, changes have to go into both.
 
-## Still rough
+## still rough
 
 - `build-kernel.sh` doesn't apply the speaker amp patch by itself yet.
-- Plenty of files keep the S9's names (`starq`, `s9p`). That's on purpose: the
-  parts find each other by name, and ztOS updates keep merging cleanly. What
-  you see on the phone says Note9.
-- Wi-Fi firmware has to be copied in by hand from the phone's own stock
-  firmware. It's Samsung's, so it isn't in this repository.
+- plenty of files keep the S9's names (`starq`, `s9p`). the parts find each other
+  by name, and ztOS updates keep merging cleanly this way. what you see on the
+  phone says Note9.
+- the Wi-Fi firmware has to be copied in by hand from the phone's own stock
+  firmware. it's Samsung's, so it isn't in this repository.
 
-## Thanks
+## thanks
 
-To [Zerone Laboratories](https://github.com/Zerone-Laboratories/ztOS) for ztOS,
-[Davitekk's S9 port](https://github.com/Davitekk/ztOS), which this started from, [sdm845-mainline](https://gitlab.com/sdm845-mainline/linux),
-postmarketOS, and the
+to [Zerone Laboratories](https://github.com/Zerone-Laboratories/ztOS) for ztOS,
+[Davitekk](https://github.com/Davitekk/ztOS) for the Snapdragon S9 port,
+[sdm845-mainline](https://gitlab.com/sdm845-mainline/linux), postmarketOS, and the
 [Galaxy S9+ mainline port](https://github.com/SheroAbi/galaxy-s9plus-mainline-linux).

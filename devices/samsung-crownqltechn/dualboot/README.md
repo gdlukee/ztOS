@@ -1,30 +1,66 @@
 # ztOS and Android on one Note9
 
-ztOS lives in the partition `ztos` (sda30), Android in `userdata` (sda29). Both
-start from `boot`: U-Boot checks both, shows a menu (the Volume keys move, Power
-chooses), and starts ztOS by itself after 5 seconds.
+ztOS lives in its own partition, `ztos` (sda30), and Android in `userdata`
+(sda29). both kernels and the start menu share `boot` (sda20).
 
-When a charger switches the phone on, the menu starts Android instead: it shows
-the charging screen and leaves the phone off. ztOS can still be chosen.
+## the start menu
 
-The menu also restarts into the recovery and into Samsung's Download mode (for
-Odin), only when Power is pressed on them. From ztOS itself:
-`sudo systemctl reboot --reboot-argument=recovery`, or `=download`.
+the Volume keys move and Power chooses. ztOS starts by itself after 5 seconds.
 
-On the laptop, USB cable in, phone in Android or recovery:
+- when a charger switches the phone on, the menu picks Android, because that has
+  the charging screen. ztOS can still be chosen.
+- recovery and Samsung's Download mode (for Odin) are in the menu too. they only
+  start when Power is pressed on them.
+- ztOS can restart into both:
 
-    note9-switch menu                 both systems
-    note9-switch menu new-boot.img    both, with a new Android boot image
-    note9-switch ztos                 only ztOS
-    note9-switch android [boot.img]   only Android
+```sh
+sudo systemctl reboot --reboot-argument=recovery
+sudo systemctl reboot --reboot-argument=download
+```
 
-`note9-pack` makes the combined image. It reads `ztos.img`, `android.img` and
-`u-boot-menu.bin` from `~/Documents/Samsung/Note9/switch`.
+## changing what starts
 
-Flashing an Android `boot.img` or a whole ROM zip the ordinary way replaces the
-menu; `note9-switch menu boot.img` puts it back. Other Android partitions are
-not shared with ztOS. Never flash a storage table (PIT) again: it would undo the split.
+on the laptop, with the USB cable in and the phone in Android or recovery:
 
-The menu is `dualboot.c` in `../boot/u-boot/0008-*.patch`. `test/menu.sh U-BOOT-TREE
-picture.png` tries its buttons on the laptop and draws the screen; `make-logo.py`
-makes `logo.h` from U-Boot's own logo.
+| | |
+|---|---|
+| `note9-switch menu` | both systems |
+| `note9-switch menu new-boot.img` | both, with a new Android boot image |
+| `note9-switch ztos` | only ztOS |
+| `note9-switch android [boot.img]` | only Android, or any complete boot image |
+
+it writes only `boot`, checks what it wrote, and puts the old image back if that
+failed. then the phone restarts.
+
+the images are read from `~/Documents/Samsung/Note9/switch`: `ztos.img`,
+`android.img` and `u-boot-menu.bin`. another folder can be set with
+`NOTE9_IMAGES`. `menu` makes a new `menu.img` there with `note9-pack`, and
+remembers the Android image it was given, so keep a copy of a `menu.img` that
+works.
+
+## flashing something for Android
+
+- **a boot.img:** `note9-switch menu new-boot.img`.
+- **a whole ROM zip:** flash it in recovery as usual. it replaces the menu, so
+  stay in recovery and run `note9-switch menu` with the `boot.img` from that same
+  zip.
+- **a kernel zip (AnyKernel, KernelSU):** it expects a plain Android `boot`, so
+  don't flash it over the menu. put its kernel into the ROM's `boot.img` first,
+  then use that one with `note9-switch menu`.
+- **another complete image**, like a UEFI test: `note9-switch android image.img`.
+  `menu` would save it as the Android one. to go back, use the same command with
+  the `menu.img` that worked.
+
+formatting data in recovery only erases Android.
+
+> **never flash a storage table (PIT), or let Odin re-partition.** it can undo
+> the split and erase both systems.
+
+if nothing starts, hold Volume Up + Bixby + Power for recovery and run
+`note9-switch` from there.
+
+## the menu's own code
+
+the menu is `dualboot.c` in `../boot/u-boot/0008-*.patch`.
+`test/menu.sh U-BOOT-TREE picture.png` tries its buttons on the laptop and draws
+the screen. `make-logo.py` makes `logo.h` from U-Boot's own logo.
