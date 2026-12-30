@@ -69,6 +69,11 @@ stage() {
 	for f in $list; do
 		[ ! -e "$w/$f" ] || cp -a "$w/$f" "$out/usr/share/ztos-waydroid/"
 	done
+	# Android's setup copies these from the folder above once. give a phone that
+	# has done it the new ones too
+	install -Dm755 "$w/power.sh" "$out/usr/local/bin/ztos-waydroid-power"
+	install -Dm755 "$w/ztos-waydroid-boot" "$out/usr/local/libexec/ztos-waydroid-boot"
+	install -Dm644 "$w/ztos-waydroid-boot.service" "$out/etc/systemd/user/ztos-waydroid-boot.service"
 	install -Dm755 "$w/ztos-waydroid-images" "$out/usr/lib/ztos/ztos-waydroid-images"
 	install -Dm644 "$w/ztos-waydroid-images.service" "$out/usr/lib/systemd/system/ztos-waydroid-images.service"
 	# /etc/os-release is a link to this one, as in every Arch system

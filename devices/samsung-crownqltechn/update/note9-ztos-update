@@ -38,6 +38,14 @@ put() {
 }
 enabled() { systemctl is-enabled "$1" 2>/dev/null || true; }
 
+# what Android's setup copied to /FILE, if it copied it
+recipe() {
+	case $1 in
+	usr/local/bin/ztos-waydroid-power) echo /usr/share/ztos-waydroid/power.sh ;;
+	usr/local/libexec/ztos-waydroid-boot|etc/systemd/user/ztos-waydroid-boot.service) echo "/usr/share/ztos-waydroid/${1##*/}" ;;
+	esac
+}
+
 check() {
 	root
 	[ -f "$HERE/files.list" ] || die "run this from the unpacked package"
@@ -60,7 +68,8 @@ check() {
 		# keep settings files that were changed on this phone (one
 		# from an earlier update doesn't count as changed)
 		if [ "$kind" = text ] && [ "$now" != - ] && [ "$now" != "$base" ] &&
-			! grep -qxF "$now	$f" "$STATE/known" 2>/dev/null; then
+			! grep -qxF "$now	$f" "$STATE/known" 2>/dev/null &&
+			{ [ -z "$(recipe "$f")" ] || [ "$now" != "$(sum "$(recipe "$f")")" ]; }; then
 			KEEP+=("$f"); continue
 		fi
 		TODO+=("$f")

@@ -39,6 +39,12 @@ push_hold_active() {
 	rm -f "$hold"
 	return 1
 }
+# Android is still starting. frozen now, it would never say it's ready and the
+# shell would call it stopped; the boot script freezes it once it is up
+starting() {
+	[[ ! -e /run/ztos-waydroid-boot-ready ]] &&
+		[[ $(systemctl --user show -P ActiveState ztos-waydroid-boot.service 2>/dev/null) == activating ]]
+}
 runtime=${XDG_RUNTIME_DIR:-$ZTOS_RUNTIME_DIR}
 policy="$runtime/ztos-waydroid-power-state"
 case ${1:-} in
@@ -55,6 +61,7 @@ exec 8>"$runtime/ztos-waydroid-power.lock"
 flock -w 30 8
 for ((pass=0; pass<3; pass++)); do
     state=$(cat "$policy")
+    [[ $state == active ]] || ! starting || exit 0
     case $state in
         # Android's display is on while one of its windows is in front, and
         # asleep otherwise, before any freeze: a hidden app is stopped, not

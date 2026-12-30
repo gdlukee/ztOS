@@ -23,13 +23,14 @@ if ! systemctl --user start ztos-waydroid-session.service; then
 	exit 0
 fi
 
-if timeout --signal=TERM --kill-after=2 45 \
-	 sudo -n /usr/local/libexec/ztos-waydroid-recover ready; then
+# (it gives up after 90 seconds by itself; a slow start gets a second try)
+if sudo -n /usr/local/libexec/ztos-waydroid-recover ready ||
+		sudo -n /usr/local/libexec/ztos-waydroid-recover ready; then
 	if ! ztos-waydroid-power idle; then
 		logger -t ztos-waydroid-boot 'Android ready; idle freeze deferred to normal policy'
 	fi
 	logger -t ztos-waydroid-boot 'Android ready'
 else
-	logger -t ztos-waydroid-boot 'Android not ready within 45 seconds; continuing boot'
+	logger -t ztos-waydroid-boot 'Android not ready within 3 minutes; continuing boot'
 fi
 exit 0

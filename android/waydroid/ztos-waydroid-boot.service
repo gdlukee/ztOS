@@ -6,7 +6,7 @@ Type=oneshot
 Environment=XDG_RUNTIME_DIR=%t
 Environment=WAYLAND_DISPLAY=wayland-0
 ExecStart=/usr/local/libexec/ztos-waydroid-boot
-TimeoutStartSec=50
+TimeoutStartSec=220
 
 [Install]
 WantedBy=default.target

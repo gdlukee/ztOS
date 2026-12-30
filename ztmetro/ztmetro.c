@@ -13009,7 +13009,9 @@ static void wd_start(struct zt_server *server, const char *why) {
 			close(gfd);
 		}
 	}
-	if (g_wd_state == WD_NONE || wd_unit_runs(WD_BOOT_UNIT) || wd_unit_runs(WD_SESSION_UNIT) ||
+	/* (a session that never said it's ready: the boot unit asks it again) */
+	if (g_wd_state == WD_NONE || wd_unit_runs(WD_BOOT_UNIT) ||
+			(wd_unit_runs(WD_SESSION_UNIT) && g_wd_state != WD_FAILED) ||
 			(g_wd_start_ms && now_ms() - g_wd_start_ms < 5000)) {
 		g_wd_pending = false;
 		return;	/* (running, or on its way) */
