@@ -4,7 +4,7 @@
 #   note9-switch ztos                only ztOS, no menu
 #   note9-switch android [boot.img]  only Android, no menu
 set -uo pipefail
-ADB=${ADB:-adb} HERE=${NOTE9_IMAGES:-$HOME/Documents/Samsung/Note9/switch} PART=/dev/block/by-name/boot
+ADB=${ADB:-adb} HERE=${NOTE9_IMAGES:-$HOME/Documents/Samsung/Note9/switch-current} PART=/dev/block/by-name/boot
 stop() { echo "STOPPED: $1"; exit 1; }
 case ${1:-} in
 menu)	f=$HERE/menu.img new=${2:-$HERE/android.img}

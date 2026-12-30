@@ -32,7 +32,7 @@ on the laptop, with the USB cable in and the phone in Android or recovery:
 it writes only `boot`, checks what it wrote, and puts the old image back if that
 failed. then the phone restarts.
 
-the images are read from `~/Documents/Samsung/Note9/switch`: `ztos.img`,
+the images are read from `~/Documents/Samsung/Note9/switch-current`: `ztos.img`,
 `android.img` and `u-boot-menu.bin`. another folder can be set with
 `NOTE9_IMAGES`. `menu` makes a new `menu.img` there with `note9-pack`, and
 remembers the Android image it was given, so keep a copy of a `menu.img` that
