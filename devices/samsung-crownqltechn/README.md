@@ -40,7 +40,7 @@ usable, but still a work in progress.
 | sleep | not working | the screen turns off but the phone never fully sleeps, so the battery drains |
 | USB | partial | the computer sees the phone (USB 2.0), but it doesn't hand out an address, so there's no network over the cable |
 | Android apps | works | through Waydroid. Android calls itself a Galaxy S21, that's ztOS's own setting |
-| microSD | unknown | the only card tried was broken |
+| microSD | works | opens by itself, under places in Files. tried with a 64 GB card in FAT32 (exFAT and ext4 should open too): 26 MB/s write, 74 MB/s read. "take out safely" closes it |
 | S Pen | not started | |
 | cameras | not started | there are no mainline drivers for them |
 
