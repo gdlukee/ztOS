@@ -147,10 +147,27 @@ def wifi_bars():
 
 
 SIM_LOOK_S = 15
-sim_card = {'there': True, 'absent': 0, 'next': 0.0}
+SIM_REOPENS = 3
+sim_card = {'there': True, 'absent': 0, 'next': 0.0, 'reopened': 0}
 
 
-def sim_there():
+def sim_reopen(answer):
+    """After the tray was out the modem sees the card but doesn't use it, until
+    its application is picked again. a few tries, then not until the next card."""
+    if "Primary GW:   session doesn't exist" not in answer or 'usim (2)' not in answer:
+        return
+    if sim_card['reopened'] >= SIM_REOPENS:
+        return
+    sim_card['reopened'] += 1
+    log('opening the SIM again')
+    try:
+        subprocess.run(['systemctl', '--no-block', 'restart', 'msm-modem-uim-selection.service'],
+                       capture_output=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        pass                            # the next look tries again
+
+
+def sim_there(reopen=False):
     """Whether a card is in the slot, asked of the modem itself: ModemManager
     keeps the one it found at its start, and goes on "searching" with it when
     the tray is pulled out, and has nothing to say for its first 20 seconds.
@@ -169,7 +186,10 @@ def sim_there():
         return sim_card['there']        # no answer: as it was
     if "Card state: 'present'" in out.stdout:
         there, sim_card['absent'] = True, 0
+        if reopen:
+            sim_reopen(out.stdout)
     else:
+        sim_card['reopened'] = 0
         sim_card['absent'] += 1
         there = sim_card['there'] and sim_card['absent'] < 2
         if there:
@@ -212,8 +232,8 @@ def refresh():
         s['registered'] = REG.get(reg, 'searching' if starting or state == STATE_SEARCHING else 'none')
         registered = s['registered'] in ('home', 'roaming')
         if registered:
-            sim_card.update(there=True, absent=0, next=0.0)
-        elif s['sim'] == 'ready' and not s['airplane'] and not sim_there():
+            sim_card.update(there=True, absent=0, next=0.0, reopened=0)
+        elif s['sim'] == 'ready' and not s['airplane'] and not sim_there(reopen=not starting):
             s['sim'], s['registered'] = 'absent', 'none'
         s['bars'] = 0 if not registered else max(1, min(5, (int(quality) + 19) // 20))
         s['operator'] = prop(m, MM + '.Modem.Modem3gpp', 'OperatorName', '') if registered else ''
