@@ -1335,6 +1335,8 @@ struct zt_server {
 	bool audio_active, audio_known;
 	int key_sound_fd;
 	bool osk_shift, osk_ctrl, osk_alt;
+	bool osk_caps;			/* shift tapped twice: stays on for the letters */
+	uint32_t osk_shift_ms;		/* when a tap last switched it on */
 	struct osk_key keys[MAX_KEYS];
 	int n_keys;
 	int osk_pressed;		/* -1: none */
@@ -10883,6 +10885,10 @@ static void draw_osk(struct zt_server *server) {
 				const char *icon = key->action == ACT_SHIFT && server->osk_shift ?
 					"shift-on" : key->icon;
 				draw_icon(bcr, icon, key->x + key->w / 2, key->y + key->h / 2, 18);
+				if (key->action == ACT_SHIFT && server->osk_caps) {	/* (locked: a line under it) */
+					cairo_rectangle(bcr, key->x + key->w / 2 - 8, key->y + key->h / 2 + 12, 16, 2);
+					cairo_fill(bcr);
+				}
 			} else {
 				char label[16];
 				snprintf(label, sizeof(label), "%s", key->label);
@@ -11147,7 +11153,7 @@ static void osk_show(struct zt_server *server, bool visible) {
 		osk_layout(server);
 		draw_osk(server);
 	} else {
-		server->osk_shift = server->osk_ctrl = server->osk_alt = false;
+		server->osk_shift = server->osk_caps = server->osk_ctrl = server->osk_alt = false;
 		server->osk_symbols = false;
 		server->osk_emoji = false;
 		server->key_prefix[0] = 0;
@@ -14351,24 +14357,43 @@ static void keyboard_sound(struct zt_server *server, const struct osk_key *key) 
         UIS_FUNCTION : UIS_KEY);
 }
 
+/* whether this key is typed with shift. caps lock is for the letters only:
+ * Shift+Enter or Shift+Backspace mean something else to an app */
+static bool osk_shifted(struct zt_server *server, const struct osk_key *key) {
+	bool letter = key->label && key->label[0] >= 'a' && key->label[0] <= 'z' && !key->label[1];
+	return key->shift || (server->osk_shift && (letter || !server->osk_caps));
+}
+
+/* shift, ctrl and alt are for one key, then let go. caps lock stays */
+static void osk_mods_used(struct zt_server *server) {
+	if (server->osk_shift != server->osk_caps || server->osk_ctrl || server->osk_alt) server->osk_base_dirty = true;
+	server->osk_shift = server->osk_caps;
+	server->osk_ctrl = server->osk_alt = false;
+}
+
+#define CAPS_TAP_MS	400
 static void osk_activate(struct zt_server *server, int index) {
 	if (index < 0 || index >= server->n_keys) return;
 	struct osk_key *key = &server->keys[index];
 	if (server->hyper && key->action == ACT_CHAR) {
 		hyper_key(server, key);
-		if (server->osk_shift || server->osk_ctrl || server->osk_alt) server->osk_base_dirty = true;
-		server->osk_shift = server->osk_ctrl = server->osk_alt = false;
+		osk_mods_used(server);
 		return;
 	}
 	if (!server->shown && server->searching && key->action == ACT_CHAR) {
 		search_key(server, key);
-		if (server->osk_shift || server->osk_ctrl || server->osk_alt) server->osk_base_dirty = true;
-		server->osk_shift = server->osk_ctrl = server->osk_alt = false;
+		osk_mods_used(server);
 		return;
 	}
 	switch (key->action) {
 	case ACT_SHIFT:
-		server->osk_shift = !server->osk_shift;
+		if (server->osk_shift && !server->osk_caps && now_ms() - server->osk_shift_ms <= CAPS_TAP_MS) {
+			server->osk_caps = true;	/* twice in a row: locked till the next tap */
+		} else {
+			server->osk_shift = !server->osk_shift;
+			server->osk_caps = false;
+			server->osk_shift_ms = now_ms();
+		}
 		server->osk_base_dirty = true;
 		break;
 	case ACT_CTRL:
@@ -14381,30 +14406,29 @@ static void osk_activate(struct zt_server *server, int index) {
 		break;
 	case ACT_EMOJI:
 		server->osk_emoji = !server->osk_emoji;
-		server->osk_shift = false;
+		server->osk_shift = server->osk_caps;
 		osk_layout(server);
 		break;
 	case ACT_PAGE:
 		server->osk_emoji = false;
 		server->osk_symbols = !server->osk_symbols;
-		server->osk_shift = false;
+		server->osk_shift = server->osk_caps;
 		osk_layout(server);
 		break;
 	case ACT_CHAR:
         if (server->auth_active) {
             const xkb_keysym_t *syms = NULL;
-            int level = key->shift || server->osk_shift ? 1 : 0;
+            int level = osk_shifted(server, key) ? 1 : 0;
             int n = xkb_keymap_key_get_syms_by_level(server->vkbd.keymap, key->keycode+8, 0, level, &syms);
             char text[64] = "";
             if (n > 0) xkb_keysym_to_utf8(syms[0], text, sizeof(text));
             auth_input(server, key->keycode, text);
-            if (server->osk_shift) server->osk_base_dirty = true;
-            server->osk_shift = server->osk_ctrl = server->osk_alt = false;
+            osk_mods_used(server);
             server->key_prefix[0] = 0;
             break;
         }
-		if (!osk_commit_text(server, key->keycode, key->shift || server->osk_shift)) {
-			vkbd_send(server, key->keycode, key->shift || server->osk_shift);
+		if (!osk_commit_text(server, key->keycode, osk_shifted(server, key))) {
+			vkbd_send(server, key->keycode, osk_shifted(server, key));
 		}
 		size_t n = strlen(server->key_prefix);
         if (key->keycode == KEY_BACKSPACE) {
@@ -14414,9 +14438,7 @@ static void osk_activate(struct zt_server *server, int index) {
                 server->key_prefix[n] = key->label[0]; server->key_prefix[n + 1] = 0;
             }
         } else server->key_prefix[0] = 0;
-		/* shift, ctrl and alt apply to one key, then let go */
-		if (server->osk_shift || server->osk_ctrl || server->osk_alt) server->osk_base_dirty = true;
-		server->osk_shift = server->osk_ctrl = server->osk_alt = false;
+		osk_mods_used(server);
 		break;
 	}
 }
