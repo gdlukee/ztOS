@@ -91,11 +91,14 @@ enum page {
 	PAGE_WALLGET,	/* background photos from open collections: wallget.h */
 	PAGE_DROIDLOOM,	/* Droidloom Android runtime on/off, status and restart */
 	PAGE_HOTSPOT,	/* this phone's internet for other devices: hotspotpage.h */
+	PAGE_HOTSPOT_GUEST,
+	PAGE_HOTSPOT_SETUP,
 };
 
 enum action {
 	ACT_DROIDLOOM_TOGGLE = 900, ACT_DROIDLOOM_RESTART,
-	ACT_HOTSPOT = 950, ACT_HOTSPOT_BOX, ACT_HOTSPOT_SAVE,
+	ACT_HOTSPOT = 950, ACT_HOTSPOT_BOX, ACT_HOTSPOT_SAVE, ACT_HOTSPOT_BAND, ACT_HOTSPOT_DATA,
+	ACT_HOTSPOT_GUEST, ACT_HOTSPOT_KICK, ACT_HOTSPOT_BLOCK, ACT_HOTSPOT_UNBLOCK,
 	ACT_PC_TOGGLE = 800, ACT_PC_CHANGE, ACT_PC_KEY, ACT_PC_BOX, ACT_PC_SUBMIT, ACT_PC_KIND, ACT_PC_ARCHIVE,
 	ACT_PC_KEY_DONE, ACT_PC_KEY_SAVE,
 	ACT_RINGTONE = 700,
@@ -427,6 +430,8 @@ static double picker(cairo_t *cr, double y, const char *caption, const char *con
 		int count, int selected, int action) {
 	return zmc_picker(cr, y, caption, options, count, selected, open_picker == action, action);
 }
+
+#include "hotspotpage.h"
 
 static void config_load(void) {
 	char path[512], line[256];
@@ -784,7 +789,6 @@ static void perf_tell(const char *command) {
 
 #include "boostpage.h"
 #include "passcodepage.h"
-#include "hotspotpage.h"
 
 static void about_summary(char *out, size_t size);	/* the about page's, below */
 
@@ -2810,7 +2814,7 @@ static void typed(const char *text) {
         date_note[0] = 0;
         return;
     }
-	if (zmc.page == PAGE_HOTSPOT && hs.focus) {
+	if (zmc.page == PAGE_HOTSPOT_SETUP && hs.focus) {
 		hs_typed(text);
 		return;
 	}
@@ -3599,6 +3603,8 @@ static double render_page_content(cairo_t *cr, int p) {
 	case PAGE_DISPLAY: return draw_display(cr);
 	case PAGE_WIFI: return draw_wifi(cr);
 	case PAGE_HOTSPOT: return draw_hotspot(cr);
+	case PAGE_HOTSPOT_GUEST: return draw_hotspot_guest(cr);
+	case PAGE_HOTSPOT_SETUP: return draw_hotspot_setup(cr);
 	case PAGE_BLUETOOTH: return draw_bluetooth(cr);
 	case PAGE_MOBILE: return draw_mobile(cr);
 	case PAGE_AUDIO: return draw_audio(cr);
@@ -3627,6 +3633,7 @@ static bool is_picker(int action) {
 	case ACT_RINGTONE: case ACT_VIBE_PATTERN:
 	case ACT_TICKLE_BATTERY: case ACT_TICKLE_CHARGING: case ACT_TICKLE_SAVER:
 	case ACT_DEV_MENU_SPEED: case ACT_APN_AUTH: case ACT_DATE_REGION: case ACT_DATE_LANG:
+	case ACT_HOTSPOT_BAND:
 		return true;
 	}
 	return action >= ACT_QUICK_SLOT && action <= ACT_QUICK_LAST;
@@ -3750,6 +3757,7 @@ static void activate(int action, int arg) {
 		break;
 	case ACT_OPEN_PAGE:
 		if (arg == PAGE_HOTSPOT) hs_open(true);
+		if (arg == PAGE_HOTSPOT_SETUP) hs.note[0] = 0;
 		if (arg == PAGE_INSTALLED_APPS) installed_load();
 		if (arg == PAGE_MAIN || arg == PAGE_APPS) {
 			hub_tab = arg;	/* where back returns to from a page under it */
@@ -4092,6 +4100,17 @@ static void activate(int action, int arg) {
 	case ACT_HOTSPOT: hs_toggle(); break;
 	case ACT_HOTSPOT_BOX: hs.focus = arg; zmc_keyboard(true); break;
 	case ACT_HOTSPOT_SAVE: hs_save_asked(); break;
+	case ACT_HOTSPOT_BAND: hs.typed.band = arg == 1; hs.note[0] = 0; break;
+	case ACT_HOTSPOT_DATA: hs.typed.no_data = !hs.typed.no_data; hs.note[0] = 0; break;
+	case ACT_HOTSPOT_GUEST:
+		if (arg < 0 || arg >= hs.n_guests) break;
+		snprintf(hs.guest, sizeof(hs.guest), "%s", hs.guests[arg].mac);
+		hs.note[0] = 0;
+		zmc_go(PAGE_HOTSPOT_GUEST, 1);
+		break;
+	case ACT_HOTSPOT_KICK: hs_kick(); break;
+	case ACT_HOTSPOT_BLOCK: hs_block(); break;
+	case ACT_HOTSPOT_UNBLOCK: hs_unblock(arg); break;
 	case ACT_DROIDLOOM_TOGGLE: {
 		bool target = !app.dl_on;
 		app.dl_on = target;
@@ -4555,7 +4574,12 @@ static bool back(void) {
 		return true;
 	}
 	if (zmc.page == PAGE_DATE) { date_focus = -1; zmc_keyboard(false); }
-	if (zmc.page == PAGE_HOTSPOT) hs_unfocus();
+	if (zmc.page == PAGE_HOTSPOT_SETUP || zmc.page == PAGE_HOTSPOT_GUEST) {
+		hs_unfocus();
+		hs_open(true);	/* (what was typed and not saved is gone) */
+		zmc_go(PAGE_HOTSPOT, -1);
+		return true;
+	}
 	if (zmc.page == PAGE_APN) {
 		apn_focus = -1;
 		zmc_keyboard(false);
@@ -4579,7 +4603,7 @@ static void arrived(int page) {
 		hub_tab = page;	/* swiped to: where back returns to from under it */
 		if (page == PAGE_APPS) droidloom_load();
 	}
-	if (page == PAGE_HOTSPOT) zmc_every(1000, hs_tick);	/* (hs_open() was before it slid in) */
+	if (page == PAGE_HOTSPOT || page == PAGE_HOTSPOT_GUEST || page == PAGE_HOTSPOT_SETUP) zmc_every(1000, hs_tick);	/* (hs_open() was before it slid in) */
 	if (page == PAGE_DROIDLOOM) {
 		droidloom_load();
 		zmc_every(1500, droidloom_tick);
@@ -4649,7 +4673,7 @@ static const struct { const char *name; enum page page; } pages[] = {
 	{ "gpu", PAGE_GPU }, { "keyboard", PAGE_KEYBOARD }, { "about", PAGE_ABOUT },
 	{ "perf", PAGE_PERF }, { "power", PAGE_POWER }, { "boost", PAGE_BOOST }, { "dev", PAGE_DEV }, { "haptics", PAGE_HAPTICS }, { "quick", PAGE_QUICK }, { "apn", PAGE_APN }, { "wifijoin", PAGE_WIFI_JOIN }, { "wifinet", PAGE_WIFI_NET },
 	{ "passcode", PAGE_PASSCODE }, { "passcode-entry", PAGE_PASSCODE_ENTRY }, { "passcode-key", PAGE_PASSCODE_KEY }, { "touch", PAGE_TOUCH },
-	{ "droidloom", PAGE_DROIDLOOM }, { "hotspot", PAGE_HOTSPOT },
+	{ "droidloom", PAGE_DROIDLOOM }, { "hotspot", PAGE_HOTSPOT }, { "hotspotguest", PAGE_HOTSPOT_GUEST }, { "hotspotsetup", PAGE_HOTSPOT_SETUP },
 };
 
 static int page_named(const char *name) {
@@ -4669,7 +4693,10 @@ static int render_to_file(const char *name, const char *path) {
 			if (pages[i].page == PAGE_BOOST) ib_render_prepare();
 			if (pages[i].page == PAGE_POWER) sleep_load();
 			if (pages[i].page == PAGE_DROIDLOOM) droidloom_load();
-			if (pages[i].page == PAGE_HOTSPOT) hs_open(false);
+			if (pages[i].page >= PAGE_HOTSPOT && pages[i].page <= PAGE_HOTSPOT_SETUP) {
+				hs_open(false);
+				snprintf(hs.guest, sizeof(hs.guest), "%s", hs.guests[0].mac);
+			}
 			if (pages[i].page == PAGE_WALLGET) wg_render_prepare();
 			if (pages[i].page >= PAGE_PASSCODE && pages[i].page <= PAGE_PASSCODE_KEY) pc_render_prepare(pages[i].page);
 			/* 664 points: the app area on the phone; ZT_RENDER_HEIGHT for a whole long page */
@@ -4701,7 +4728,7 @@ int main(int argc, char **argv) {
 		if (page == PAGE_WIFI) wifi_load();
 		if (page == PAGE_INSTALLED_APPS) installed_load();
 		if (page == PAGE_DROIDLOOM) droidloom_load();
-		if (page == PAGE_HOTSPOT) hs_open(true);
+		if (page >= PAGE_HOTSPOT && page <= PAGE_HOTSPOT_SETUP) hs_open(true);
 		if (page == PAGE_WALLGET) wg_start();
 		return zmc_run(&settings, page);
 	}

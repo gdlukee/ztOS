@@ -778,6 +778,7 @@ struct zt_server {
 	uint32_t accent;
 	bool haptics_enabled;
 	bool dnd;		/* do not disturb: notifications are kept, and that is all (calls ring) */
+	bool hotspot;			/* the phone's own hotspot is on */
 	int ring_back;		/* the ringer's level before its quick action silenced it */
 	char note_sound[400];	/* the next notification's own sound: a file, "-" for none */
 	int nav_center_icon;
@@ -8029,6 +8030,7 @@ static void draw_wifi(cairo_t *cr, double x, double base, double s, int bars,
 
 static void draw_shade(struct zt_server *server);
 static void draw_moon(cairo_t *cr, double x, double y, double s);
+static void draw_tower(cairo_t *cr, double x, double base, double s);
 
 /* The mark of the network the data goes over: a small arrow up and to the
  * left, in a square of side `s` whose top left corner is (x, y). (Drawn
@@ -8248,6 +8250,11 @@ static void status_row(struct zt_server *server, cairo_t *cr, bool details, bool
 		}
 		status_pop_end(cr, server->st_wifi);
 		x += s + 8;
+	}
+	if (server->hotspot) {
+		cairo_set_source_rgb(cr, fgr, fgg, fgb);
+		draw_tower(cr, x, base, cell * 1.05);
+		x += cell * 1.05 * 1.2 + 8;
 	}
 	/* Bluetooth: white with a device connected, grey only on; it blinks
 	 * (one second each) while sound streams to the device */
@@ -9219,7 +9226,7 @@ static int net_tick(void *data) {
 		struct dirent *entry;
 		while (dir && (entry = readdir(dir))) {
 			snprintf(path, sizeof(path), "/sys/class/net/%s/wireless", entry->d_name);
-			if (wifi ? access(path, F_OK) == 0 :
+			if (wifi ? access(path, F_OK) == 0 && strcmp(entry->d_name, "ap0") :
 					strncmp(entry->d_name, "qmapmux", 7) == 0 || strncmp(entry->d_name, "wwan", 4) == 0) {
 				snprintf(name, sizeof(name), "%s", entry->d_name);
 				break;
@@ -9254,6 +9261,11 @@ static int net_tick(void *data) {
 	server->net_active = active;
 
 	if (bt_state_read(server)) {
+		redraw = true;
+	}
+	bool hotspot = access("/sys/class/net/ap0", F_OK) == 0;	/* (ztos-hotspot's own interface) */
+	if (hotspot != server->hotspot) {
+		server->hotspot = hotspot;
 		redraw = true;
 	}
 	live_tick(server);
@@ -9380,6 +9392,26 @@ static int shade_hit(struct zt_server *server, double x, double y) {
 
 /* a crescent (do not disturb) and a bell (the ringer), in a square of side s
  * whose top left corner is (x, y), in the colour that is set. */
+/* the hotspot is on: a mast with a wave on each side */
+static void draw_tower(cairo_t *cr, double x, double base, double s) {
+	double cx = x + s * 0.6, cy = base - s * 0.72, w = fmax(1.0, s * 0.11);
+	cairo_new_path(cr);
+	cairo_arc(cr, cx, cy, s * 0.13, 0, 2 * M_PI);
+	cairo_fill(cr);
+	cairo_set_line_width(cr, w);
+	cairo_set_line_cap(cr, CAIRO_LINE_CAP_BUTT);
+	cairo_move_to(cr, cx, cy);
+	cairo_line_to(cr, cx, base);
+	cairo_stroke(cr);
+	for (int k = 0; k < 2; k++) {
+		double r = s * (0.3 + 0.24 * k);
+		cairo_arc(cr, cx, cy, r, -0.27 * M_PI, 0.27 * M_PI);
+		cairo_stroke(cr);
+		cairo_arc(cr, cx, cy, r, 0.73 * M_PI, 1.27 * M_PI);
+		cairo_stroke(cr);
+	}
+}
+
 static void draw_moon(cairo_t *cr, double x, double y, double s) {
 	double r = s * 0.46, cx = x + s / 2, cy = y + s / 2;
 	cairo_new_path(cr);
@@ -17801,6 +17833,7 @@ static void retro_feed(struct zt_server *server) {
 	st.charging = server->charging;
 	st.wifi = wifi_bars(server) >= 0;
 	st.data = server->cell_data;
+	st.hotspot = server->hotspot;
 	st.signal = server->cell_known && !server->cell_airplane ? (server->cell_bars * 4 + 2) / 5 : 0;
 	st.searching = cell_searching(server) ? server->signal_sweep % 4 + 1 : 0;
 	st.bt = server->bt_on;

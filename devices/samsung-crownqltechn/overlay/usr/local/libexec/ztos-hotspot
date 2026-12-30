@@ -4,9 +4,13 @@
 #
 #   ztos-hotspot run|clean
 #
-# the name and password are in ~/.config/ztmetro/hotspot (name=..., password=...).
+# ~/.config/ztmetro/hotspot has name=, password=, band= (2.4 or 5), data= (yes or
+# no: may guests use mobile data) and a block=MAC|name for each blocked device.
+# blocks and data= count at once, the others from the next start.
 # /run/ztos-hotspot/state says how it stands, for Settings: state=starting, on,
-# stopping or failed, then devices=, via= (wifi, data, vpn or none) and why=.
+# stopping or failed, then devices=, via= (wifi, data, vpn or none), band= and why=.
+# guests, beside it, has a MAC|address|name|bytes down|bytes up for each guest.
+# a MAC in the owner's runtime folder (ztos-hotspot-kick) is sent away once.
 #
 # not through NetworkManager: it offers WPA-PSK and WPA-PSK-SHA256 together, the
 # BCM4361 announces only the second, and whoever joins stops the handshake
@@ -14,11 +18,13 @@
 set -u
 export LC_ALL=C	# (letters are bytes here, whatever the phone's language)
 . /etc/ztos/user.conf 2>/dev/null
-OWNER=${ZTOS_USER:-$(id -un 1000)}
+OWNER=${ZTOS_USER:-$(id -un 1000)} OWN_UID=${ZTOS_UID:-1000} OWN_GID=${ZTOS_GID:-1000}
 DEV=ap0 NET=10.43.0 RUN=${ZTOS_HOTSPOT_RUN:-/run/ztos-hotspot}
 CONF=${ZTOS_HOTSPOT_CONF:-$(getent passwd "$OWNER" | cut -d: -f6)/.config/ztmetro/hotspot}
 ALONE=${ZTOS_HOTSPOT_ALONE:-600}	# seconds with nobody connected until it turns itself off
-EVERY=${ZTOS_HOTSPOT_EVERY:-3}
+EVERY=${ZTOS_HOTSPOT_EVERY:-2}
+KICK=${ZTOS_HOTSPOT_KICK:-/run/user/$OWN_UID/ztos-hotspot-kick}
+MAC='^([0-9a-f]{2}:){5}[0-9a-f]{2}$'
 PRIV=$RUN/private
 
 say() {	# STATE [LINE...]
@@ -41,22 +47,17 @@ via() {	# where the internet comes from right now
 	case $out in "") echo none ;; "$W") echo wifi ;; qmap*|rmnet*|wwan*) echo data ;; *) echo vpn ;; esac
 }
 
-run() {
-	local name pass i n last=$SECONDS line
-	mkdir -p "$RUN"; chmod 755 "$RUN"; say starting
-	W=$(wifi); [ -n "$W" ] || fail "Wi-Fi isn't there"
-	[ "$(nmcli radio wifi 2>/dev/null)" != disabled ] || fail "Wi-Fi is off. Turn it on first"
-	name=$(sed -n 's/^name=//p' "$CONF" 2>/dev/null | head -1)
-	pass=$(sed -n 's/^password=//p' "$CONF" 2>/dev/null | head -1)
-	[ -n "$name" ] && [ "$(printf %s "$name" | wc -c)" -le 32 ] || fail "The name has to be 1 to 32 letters long"
-	[[ $pass =~ ^[\ -~]{8,63}$ ]] || fail "The password has to be 8 to 63 plain letters or numbers"
-	(umask 077; rm -rf "$PRIV"; mkdir "$PRIV" || exit 1
+conf() { sed -n "s/^$1=//p" "$CONF" 2>/dev/null | head -1; }
+
+radio() {	# FREQUENCY EXTRA: start it there
+	local i
 	# (the name as hex, so nothing in it can end the line)
-	cat > "$PRIV/ap.conf" <<-C
+	(umask 077; cat > "$PRIV/ap.conf" <<-C
 	network={
 		ssid=$(printf %s "$name" | od -An -v -tx1 | tr -d ' \n')
 		mode=2
-		frequency=2437
+		frequency=$1
+		${2:-ht40=0}
 		key_mgmt=WPA-PSK
 		proto=RSN
 		pairwise=CCMP
@@ -65,7 +66,70 @@ run() {
 		psk="$pass"
 	}
 	C
-	) || fail "The hotspot could not start"
+	)
+	: > "$PRIV/log"
+	wpa_supplicant -Dnl80211 -i $DEV -c "$PRIV/ap.conf" >> "$PRIV/log" 2>&1 & sup=$!
+	for i in $(seq 30); do
+		grep -q AP-ENABLED "$PRIV/log" && return 0
+		kill -0 $sup 2>/dev/null || break
+		sleep .5
+	done
+	kill $sup 2>/dev/null; wait $sup 2>/dev/null
+	echo "no hotspot on $1 MHz (${2:-plain}):"; grep -vi psk "$PRIV/log" | tail -5
+	return 1
+}
+
+# what counts at once: who is blocked, and if guests may use mobile data
+rules() {
+	local mac name d
+	touch -r "$CONF" "$PRIV/seen"
+	BLOCKED=
+	while IFS='|' read -r mac name; do
+		[[ $mac =~ $MAC ]] && BLOCKED="$BLOCKED $mac"
+	done < <(sed -n 's/^block=//p' "$CONF")
+	{
+		echo "flush set ip ztos_hotspot blocked"
+		for mac in $BLOCKED; do echo "add element ip ztos_hotspot blocked { $mac }"; done
+		echo "flush chain ip ztos_hotspot paid"
+		[ "$(conf data)" != no ] || for d in qmap rmnet wwan; do
+			echo "add rule ip ztos_hotspot paid iifname \"$DEV\" oifname \"$d*\" drop"
+		done
+	} | nft -f -
+}
+
+# who is on: also sends the blocked ones away. sets n
+guests() {
+	local mac ip name down up kick=
+	if [ -f "$KICK" ] && [ ! -L "$KICK" ]; then
+		read -r kick < "$KICK"; rm -f "$KICK"
+		[[ $kick =~ $MAC ]] || kick=
+	fi
+	n=0
+	: > "$RUN/guests.new"; chown "$OWN_UID:$OWN_GID" "$RUN/guests.new"; chmod 600 "$RUN/guests.new"
+	while read -r mac down up; do
+		case " $BLOCKED $kick " in *" $mac "*) iw dev $DEV station del "$mac" 2>/dev/null; continue ;; esac
+		read -r ip name < <(awk -v m="$mac" '$2 == m { print $3, $4 }' "$PRIV/leases" 2>/dev/null)
+		[ "$name" != "*" ] || name=
+		printf '%s|%s|%s|%s|%s\n' "$mac" "$ip" "${name//|/}" "$down" "$up" >> "$RUN/guests.new"
+		n=$((n + 1))
+	done < <(iw dev $DEV station dump | awk '
+		/^Station/ { if (m) print m, d + 0, u + 0; m = $2; d = u = 0 }
+		$1 == "rx" && $2 == "bytes:" { u = $3 }
+		$1 == "tx" && $2 == "bytes:" { d = $3 }
+		END { if (m) print m, d + 0, u + 0 }')
+	mv "$RUN/guests.new" "$RUN/guests"
+}
+
+run() {
+	local name pass i n last=$SECONDS line home low high
+	mkdir -p "$RUN"; chmod 755 "$RUN"; say starting
+	W=$(wifi); [ -n "$W" ] || fail "Wi-Fi isn't there"
+	[ "$(nmcli radio wifi 2>/dev/null)" != disabled ] || fail "Wi-Fi is off. Turn it on first"
+	name=$(conf name)
+	pass=$(conf password)
+	[ -n "$name" ] && [ "$(printf %s "$name" | wc -c)" -le 32 ] || fail "The name has to be 1 to 32 letters long"
+	[[ $pass =~ ^[\ -~]{8,63}$ ]] || fail "The password has to be 8 to 63 plain letters or numbers"
+	(umask 077; rm -rf "$PRIV"; mkdir "$PRIV") || fail "The hotspot could not start"
 	# who gave the phone its internet, for clean
 	nmcli -g GENERAL.CON-UUID device show "$W" 2>/dev/null > "$PRIV/home"
 	cat /proc/sys/net/ipv4/ip_forward > "$PRIV/forward"
@@ -73,17 +137,26 @@ run() {
 	iw dev "$W" interface add $DEV type __ap || fail "The hotspot could not start"
 	nmcli device set $DEV managed no 2>/dev/null
 	sleep 1
-	wpa_supplicant -Dnl80211 -i $DEV -c "$PRIV/ap.conf" > "$PRIV/log" 2>&1 & sup=$!
-	for i in $(seq 30); do
-		grep -q AP-ENABLED "$PRIV/log" && break
-		kill -0 $sup 2>/dev/null || break
-		sleep .5
-	done
-	grep -q AP-ENABLED "$PRIV/log" || { grep -vi psk "$PRIV/log" | tail -5; fail "The hotspot could not start"; }
+	# the chip can be on two channels only if they are in different bands, so in
+	# the band the phone's own Wi-Fi is in, the hotspot goes on the same channel
+	home=$(iw dev "$W" link 2>/dev/null | sed -n 's/.*freq: *\([0-9]*\).*/\1/p')
+	BAND= low=2437 high=5180
+	case $home in
+	24??) low=$home ;;
+	51[7-9]?|52[0-4]?|57[4-9]?|58[0-2]?) high=$home ;;
+	5???) high= ;;	# (a radar channel: no hotspot may start there)
+	esac
+	if [ "$(conf band)" = 5 ] && [ -n "$high" ]; then
+		radio "$high" "ht40=1" && BAND=5 || { radio "$high" "" && BAND=5; }
+	fi
+	[ -n "$BAND" ] || { radio "$low" "" && BAND=2.4; } || fail "The hotspot could not start"
 	ip addr add $NET.1/24 dev $DEV && ip link set $DEV up || fail "The hotspot could not start"
 	echo 1 > /proc/sys/net/ipv4/ip_forward
 	nft -f - <<-N || fail "Sharing could not start"
 	table ip ztos_hotspot {
+		set blocked { type ether_addr; }
+		chain in { type filter hook prerouting priority raw; iifname "$DEV" ether saddr @blocked drop; }
+		chain paid { type filter hook forward priority filter; }
 		chain out { type nat hook postrouting priority srcnat; ip saddr $NET.0/24 oifname != "$DEV" masquerade; }
 		chain fit { type filter hook forward priority mangle; tcp flags syn tcp option maxseg size set rt mtu; }
 	}
@@ -94,14 +167,16 @@ run() {
 	kill -0 $dns 2>/dev/null || fail "Sharing could not start"
 
 	line=
+	rules || fail "Sharing could not start"
 	while :; do
 		kill -0 $sup 2>/dev/null && kill -0 $dns 2>/dev/null || fail "The hotspot stopped by itself"
 		i=$(cat /sys/class/net/$DEV/flags 2>/dev/null)	# (its first bit: turned on)
 		[ $((${i:-0} & 1)) = 1 ] || fail "Wi-Fi was turned off"
-		n=$(iw dev $DEV station dump | grep -c '^Station')
+		[ ! "$CONF" -nt "$PRIV/seen" ] || rules
+		guests
 		[ "$n" = 0 ] || last=$SECONDS
 		i="devices=$n via=$(via)"
-		[ "$i" = "$line" ] || { line=$i; say on "${i% *}" "${i#* }"; }
+		[ "$i" = "$line" ] || { line=$i; say on "${i% *}" "${i#* }" "band=$BAND"; }
 		if [ $((SECONDS - last)) -ge "$ALONE" ]; then
 			echo "nobody connected for $((ALONE / 60)) minutes, turning off"
 			: > "$PRIV/alone"
@@ -121,7 +196,7 @@ clean() {	# after it ends in any way (the service stopped its programs by now)
 	nft delete table ip ztos_hotspot 2>/dev/null
 	[ ! -s "$PRIV/forward" ] || cat "$PRIV/forward" > /proc/sys/net/ipv4/ip_forward
 	iw dev $DEV del 2>/dev/null
-	rm -rf "$PRIV"
+	rm -rf "$PRIV" "$RUN/guests"
 	# the chip can lose the phone's own Wi-Fi with it, and nothing notices
 	if [ -n "$home" ] && [ "$(systemctl is-system-running 2>/dev/null)" != stopping ]; then
 		sleep 2

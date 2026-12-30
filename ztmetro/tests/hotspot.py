@@ -41,13 +41,14 @@ def tap(x, y, wait=1.0):
 
 
 asked = lambda: [l for l in open(f"{OUT}/asked").read().split("\n") if "ztos-hotspot" in l] if os.path.exists(f"{OUT}/asked") else []
-conf = lambda: dict(l.split("=", 1) for l in open(CONF).read().splitlines()) if os.path.exists(CONF) else {}
+conf = lambda: dict(l.split("=", 1) for l in open(CONF).read().splitlines()) if os.path.exists(CONF) else {}	# (one block= at most, here)
 for _ in range(100):
     if os.path.exists("/tmp/run/ztmetro.ctl"): break
     time.sleep(.1)
 time.sleep(8)
 tell("down 1 180 600"); [tell(f"move 1 180 {y}") for y in range(560, 100, -60)]; tell("up 1"); time.sleep(1.3)
 tell("launch ztsettings hotspot"); time.sleep(3); picture("first")
+SETUP_OFF, SETUP_ON, GUEST, BLOCKED = 419, 437, 459, 477	# (OFF: with the refused start's line)
 SWITCH = (350, 142)	# (the page is 28 lower than in --render: the status bar)
 made = conf()
 tap(*SWITCH, .5)
@@ -61,10 +62,26 @@ tap(*SWITCH, 3)
 check("off: the service is stopped", asked()[1:] == ["stop ztos-hotspot.service"] and not os.path.exists(STATE))
 open(f"{OUT}/refuse", "w"); tap(*SWITCH, 3); picture("refused"); os.remove(f"{OUT}/refuse")
 check("a start that fails leaves it off", asked()[2:] == ["start ztos-hotspot.service"])
-tap(180, 330, 1.5)	# (in "Name", the refused start's line above it)
-tap(17, 503, .6); tap(330, 670, .6); tap(330, 670, 1.2)	# (q, then Enter to "Password", then Enter puts the keyboard away)
-picture("typed"); tap(100, 427); picture("saved")
-check("a name typed and saved, the password as it was", conf() == {**made, "name": made["name"] + "q"} and len(asked()) == 3)
+# setup: the name typed, the band and mobile data picked, then saved. (y is found on the page: 28 below --render)
+tap(100, SETUP_OFF); picture("setup")
+tap(180, 170, 1.5); tap(17, 503, .6); tap(330, 670, .6); tap(330, 670, 1.2)	# (q, then Enter to "Password", then Enter puts the keyboard away)
+tap(180, 332); tap(180, 380); tap(330, 386); picture("chosen"); tap(100, 452); picture("saved")
+check("setup: name, band and mobile data saved, the password as it was",
+    conf() == {**made, "name": made["name"] + "q", "band": "5", "data": "no"} and len(asked()) == 3)
+tell("nav back"); time.sleep(1.5)
+# guests
+tap(*SWITCH, 2.5)
+G = "/run/ztos-hotspot/guests"
+open(G, "w").write("02:00:00:00:00:01|10.43.0.20|Galaxy-S23|1500000|523000\nnonsense|x|y|1|2\n")
+open(STATE, "w").write("state=on\ndevices=1\nvia=wifi\nband=5\n"); time.sleep(1.8); picture("guests")
+tap(100, GUEST, 1.5); picture("guest")
+KICK = f"{os.environ.get('XDG_RUNTIME_DIR', '/tmp/run')}/ztos-hotspot-kick"
+tap(100, 367, .6); check("remove: the service is told which", os.path.exists(KICK) and open(KICK).read() == "02:00:00:00:00:01\n")
+tap(100, 425, .6); check("block: kept in the file, with its name", conf().get("block") == "02:00:00:00:00:01|Galaxy-S23" and conf()["band"] == "5")
+open(G, "w").close(); open(STATE, "w").write("state=on\ndevices=0\nvia=wifi\nband=5\n"); time.sleep(1.8); picture("left")
+tell("nav back"); time.sleep(1.5); tap(100, SETUP_ON, 1.5); picture("blocked")
+tap(100, BLOCKED); check("unblock", "block" not in conf() and conf()["data"] == "no")
+check("none of it restarts the hotspot", len(asked()) == 4)
 check("still running", p.poll() is None)
 p.terminate()
 sys.exit(bad)
