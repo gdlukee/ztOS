@@ -1,0 +1,62 @@
+#!/bin/bash
+# the microSD card. udev starts "open" when a card with a file system shows up
+# (ztos-card@.service), and the Files app asks for "close" before it is taken out.
+#
+#   ztos-card open|close|gone mmcblk0p1
+#
+# /run/ztos-card/mmcblk0p1 says how it stands, for Files: open, busy, closed or
+# unreadable, then the card's name, then where it is.
+set -u
+DEV=${2:-}
+[[ $DEV =~ ^mmcblk[0-9]+(p[0-9]+)?$ ]] || { echo "which card?" >&2; exit 2; }
+SAY=${ZTOS_CARD_RUN:-/run}/ztos-card/$DEV
+. /etc/ztos/user.conf 2>/dev/null
+OWNER=${ZTOS_USER:-$(id -un 1000)} OWN_UID=${ZTOS_UID:-1000} OWN_GID=${ZTOS_GID:-1000}
+MEDIA=/run/media/$OWNER
+
+say() {	# STATE NAME PATH
+	mkdir -p "${SAY%/*}"
+	printf '%s\n%s\n%s\n' "$1" "$2" "$3" > "$SAY.new" && mv "$SAY.new" "$SAY"
+}
+where() { findmnt -rno TARGET -S "/dev/$DEV" | head -1 | sed 's/\\x20/ /g'; }
+
+case ${1:-} in
+open)
+	[ -z "$(where)" ] || exit 0
+	type=$(blkid -p -o value -s TYPE "/dev/$DEV")
+	name=$(blkid -p -o value -s LABEL "/dev/$DEV" | tr -d '/[:cntrl:]' | sed 's/^[. ]*//; s/ *$//')
+	name=${name:-SD card}
+	mine="uid=$OWN_UID,gid=$OWN_GID,fmask=0133,dmask=0022"
+	case $type in
+	vfat) opts=$mine,utf8,flush ;;	# (flush: written out soon after a copy)
+	exfat) opts=$mine ;;
+	ext4|ext3|ext2) type=ext4 opts= ;;
+	*) say unreadable "$name" "${type:-unknown}"; echo "can't open ${type:-an unknown format}"; exit 0 ;;
+	esac
+	mkdir -p "$MEDIA"
+	to=$MEDIA/$name n=2
+	while mountpoint -q "$to"; do to="$MEDIA/$name $n"; n=$((n + 1)); done
+	mkdir -p "$to"
+	if mount -t "$type" -o "nosuid,nodev,noexec,noatime${opts:+,$opts}" "/dev/$DEV" "$to"; then
+		say open "$name" "$to"
+	else
+		rmdir "$to"; say unreadable "$name" "$type"
+	fi ;;
+close)
+	to=$(where)
+	[ -n "$to" ] || exit 0
+	# never forced: a file still open would be cut short
+	umount "$to" || { say busy "$(sed -n 2p "$SAY")" "$to"; exit 1; }
+	rmdir "$to"
+	say closed "$(sed -n 2p "$SAY")" ""
+	systemctl --no-block stop "ztos-card@$DEV.service" ;;
+gone)	# taken out, closed before, or the phone is going down
+	to=$(where)
+	if [ -n "$to" ]; then
+		umount "$to" 2>/dev/null || umount -l "$to"
+		rmdir "$to" 2>/dev/null
+	fi
+	[ "$(head -1 "$SAY" 2>/dev/null)" = closed ] && [ -e "/sys/class/block/$DEV" ] || rm -f "$SAY" ;;
+*) echo "ztos-card open|close|gone DEVICE" >&2; exit 2 ;;
+esac
+exit 0

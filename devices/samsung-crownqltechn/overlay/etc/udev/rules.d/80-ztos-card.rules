@@ -1,0 +1,5 @@
+# a microSD card with a file system on it opens by itself. the phone's own
+# storage is UFS (sda and on), so mmcblk is always the card
+ACTION!="remove", SUBSYSTEM=="block", KERNEL=="mmcblk[0-9]*", ENV{ID_FS_USAGE}=="filesystem", TAG+="systemd", ENV{SYSTEMD_WANTS}+="ztos-card@%k.service"
+# taken out: Files forgets it
+ACTION=="remove", SUBSYSTEM=="block", KERNEL=="mmcblk[0-9]*", RUN+="/usr/bin/rm -f /run/ztos-card/%k"

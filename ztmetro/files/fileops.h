@@ -352,6 +352,7 @@ static const char *fo_words(int error) {
 	case EEXIST: return "that name is taken";
 	case ENOENT: return "it isn't there any more";
 	case ENAMETOOLONG: return "the name is too long";
+	case EFBIG: return "it's too big for this card (4 GB a file at most)";
 	case ENOTSUP: return "it isn't a file or a folder";
 	case ECANCELED: return "stopped";
 	default: return strerror(error);

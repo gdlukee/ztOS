@@ -39,7 +39,8 @@
 enum page { P_LIST, P_INSTALL, P_NAME, P_DETAILS, P_PLACES };
 enum action { ACT_NONE, ACT_ITEM, ACT_MENU, ACT_CANCEL, ACT_INSTALL_DONE, ACT_UP, ACT_NEW, ACT_SELECT, ACT_SELECT_END,
 	ACT_ALL, ACT_MOVE, ACT_COPY, ACT_DELETE, ACT_PUT, ACT_PUT_NOT, ACT_STOP, ACT_NAME, ACT_NAME_DONE, ACT_PLACES,
-	ACT_PLACE, ACT_HIDDEN, ACT_SORT, ACT_EMPTY, ACT_CHOOSE, ACT_FILTER, ACT_RESTORE };
+	ACT_PLACE, ACT_HIDDEN, ACT_SORT, ACT_EMPTY, ACT_CHOOSE, ACT_FILTER, ACT_RESTORE,
+	ACT_CARD_CLOSE, ACT_CARD_OPEN };
 enum menu_kind { MENU_NONE, MENU_OPEN, MENU_APK_INSTALL, MENU_ITEM, MENU_TRASHED, MENU_FOR_GOOD, MENU_EMPTY, MENU_REPLACE };
 
 struct file_item {
@@ -742,9 +743,46 @@ static double draw_list(cairo_t *cr) {
 
 /* ---- places ------------------------------------------------------------------ */
 
-struct place { char title[96], detail[96], path[PATH_SIZE]; };
+struct place { char title[96], detail[96], path[PATH_SIZE]; int action, arg; };
 static struct place places[24];
 static int n_places;
+
+/* SD cards, as ztos-card says it in this folder: a file per card with its
+ * state, its name and where it is */
+#define CARDS "/run/ztos-card"
+struct card { char dev[32], state[16], name[80], path[PATH_SIZE]; };
+static struct card cards[4];
+static int n_cards;
+static pid_t card_job = -1;
+static bool card_closing;
+static char card_dev[32], card_note[200];
+
+static bool line_read(FILE *f, char *out, size_t size) {
+	if (!fgets(out, (int)size, f)) { out[0] = 0; return false; }
+	out[strcspn(out, "\n")] = 0;
+	return true;
+}
+
+static void cards_find(void) {
+	DIR *dir = opendir(CARDS);
+	struct dirent *e;
+	n_cards = 0;
+	while (dir && n_cards < (int)G_N_ELEMENTS(cards) && (e = readdir(dir))) {
+		char path[PATH_SIZE];
+		struct card *c = &cards[n_cards];
+		if (strncmp(e->d_name, "mmcblk", 6) || strchr(e->d_name, '.') || strlen(e->d_name) >= sizeof(c->dev) ||
+				!fo_join(path, CARDS, e->d_name)) continue;
+		FILE *f = fopen(path, "r");
+		if (!f) continue;
+		snprintf(c->dev, sizeof(c->dev), "%s", e->d_name);
+		if (line_read(f, c->state, sizeof(c->state)) && line_read(f, c->name, sizeof(c->name))) {
+			line_read(f, c->path, sizeof(c->path));
+			n_cards++;
+		}
+		fclose(f);
+	}
+	if (dir) closedir(dir);
+}
 
 static void place_add(const char *title, const char *detail, const char *path) {
 	struct stat st;
@@ -753,6 +791,84 @@ static void place_add(const char *title, const char *detail, const char *path) {
 	snprintf(p->title, sizeof(p->title), "%.95s", title);
 	snprintf(p->detail, sizeof(p->detail), "%.95s", detail);
 	snprintf(p->path, sizeof(p->path), "%s", path);
+	p->action = ACT_PLACE;
+	p->arg = n_places - 1;
+}
+
+static void place_card(int i) {
+	struct card *c = &cards[i];
+	struct statvfs fs;
+	char room[48], said[96];
+	bool open = !strcmp(c->state, "open") || !strcmp(c->state, "busy");
+	bool working = card_job > 0 && !strcmp(card_dev, c->dev);
+	if (open) {
+		snprintf(said, sizeof(said), "SD card");
+		if (statvfs(c->path, &fs) == 0) {
+			human_size((off_t)fs.f_bavail * (off_t)fs.f_frsize, room);
+			snprintf(said, sizeof(said), "SD card, %s free", room);
+		}
+		place_add(c->name, said, c->path);
+	}
+	if (n_places >= (int)G_N_ELEMENTS(places)) return;
+	struct place *p = &places[n_places++];
+	*p = (struct place){ .action = open ? ACT_CARD_CLOSE : ACT_CARD_OPEN, .arg = i };
+	if (open) {
+		snprintf(p->title, sizeof(p->title), "take out safely");
+		snprintf(p->detail, sizeof(p->detail), "%s", working ? "finishing what is still being written" : "tap before you take the card out");
+	} else {
+		snprintf(p->title, sizeof(p->title), "%.79s", c->name);
+		if (!strcmp(c->state, "closed")) snprintf(p->detail, sizeof(p->detail), "%s", working ? "opening" : "you can take the card out. tap to open it again");
+		else { snprintf(p->detail, sizeof(p->detail), "SD card in a format ztOS can't open"); p->action = ACT_NONE; }
+	}
+}
+
+static void places_find(void);
+static bool on_card(const char *path) {
+	for (int i = 0; i < n_cards; i++) {
+		size_t n = strlen(cards[i].path);
+		if (n && !strncmp(path, cards[i].path, n) && (!path[n] || path[n] == '/')) return true;
+	}
+	return false;
+}
+
+/* looks again while places is on screen: a card may come or go */
+static void places_tick(void) {
+	int status;
+	if (card_job > 0 && waitpid(card_job, &status, WNOHANG) == card_job) {
+		bool ok = WIFEXITED(status) && WEXITSTATUS(status) == 0;
+		card_job = -1;
+		zmc_busy(false);
+		snprintf(card_note, sizeof(card_note), "%s", !card_closing ? (ok ? "" : "The card could not be opened.") :
+			ok ? "The card is closed. You can take it out." : "Something on the card is still in use. Close it and try again.");
+	}
+	if (zmc.page != P_PLACES) {
+		if (card_job <= 0) zmc_every(0, NULL);
+		return;
+	}
+	places_find();
+	zmc_redraw();
+}
+
+/* systemd does it, as root; polkit lets Files ask for just that */
+static void card_ask(int i, bool close_it) {
+	if (i < 0 || i >= n_cards || card_job > 0) return;
+	if (close_it && work.running) {	/* (one of our own copies may be on it) */
+		snprintf(card_note, sizeof(card_note), "Files is still working. Try again when it's done.");
+		return;
+	}
+	char unit[80];
+	snprintf(unit, sizeof(unit), "ztos-card%s@%s.service", close_it ? "-close" : "", cards[i].dev);
+	snprintf(card_dev, sizeof(card_dev), "%s", cards[i].dev);
+	card_note[0] = 0;
+	card_closing = close_it;
+	if (close_it && on_card(location)) { snprintf(location, sizeof(location), "%s", home); scan_location(); }
+	card_job = fork();
+	if (card_job == 0) {
+		execlp("systemctl", "systemctl", "start", unit, (char *)NULL);
+		_exit(127);
+	}
+	if (card_job > 0) zmc_busy(true);
+	places_find();
 }
 
 static void places_find(void) {
@@ -768,7 +884,9 @@ static void places_find(void) {
 	place_add("home", room, home);
 	for (int i = 0; i < 5; i++) if (fo_join(path, home, own[i])) place_add(own[i], "home", path);
 	if (fo_join(path, home, "Android")) place_add("Android", "what Android apps see as the phone's storage", path);
-	/* cards and sticks: what is mounted under these */
+	cards_find();
+	for (int i = 0; i < n_cards; i++) place_card(i);
+	/* sticks and the like: what else is mounted under these */
 	const char *const roots[] = { "/run/media", "/media", "/mnt" };
 	for (int r = 0; r < 3; r++) {
 		DIR *dir = opendir(roots[r]);
@@ -779,7 +897,7 @@ static void places_find(void) {
 				DIR *user = opendir(path);
 				struct dirent *u;
 				char deep[PATH_SIZE];
-				while (user && (u = readdir(user))) if (u->d_name[0] != '.' && fo_join(deep, path, u->d_name)) place_add(u->d_name, "card or USB stick", deep);
+				while (user && (u = readdir(user))) if (u->d_name[0] != '.' && fo_join(deep, path, u->d_name) && !on_card(deep)) place_add(u->d_name, "card or USB stick", deep);
 				if (user) closedir(user);
 			} else {
 				place_add(e->d_name, "card or USB stick", path);
@@ -793,7 +911,11 @@ static void places_find(void) {
 
 static double draw_places(cairo_t *cr) {
 	double y = zmc_header(cr, "places");
-	for (int i = 0; i < n_places; i++) y = zmc_entry(cr, y, places[i].title, places[i].detail, ACT_PLACE, i);
+	if (card_note[0]) {
+		zmc_fg(cr);
+		y += zmc_text(cr, card_note, FONT_REGULAR, 15, MARGIN, y, zmc.width - 2 * MARGIN) + 14;
+	}
+	for (int i = 0; i < n_places; i++) y = zmc_entry(cr, y, places[i].title, places[i].detail, places[i].action, places[i].arg);
 	static const char *const sorts[] = { "name", "newest first", "largest first" };
 	y = zmc_choice(cr, y + 14, "Sort by", sorts[sort_by], ACT_SORT);
 	y = zmc_switch(cr, y, "Show hidden files", show_hidden, ACT_HIDDEN);
@@ -1010,7 +1132,13 @@ static void activate(int action, int arg) {
 		if (held && !work.running) { work_start(held_move ? W_MOVE : W_COPY, held, location); held = NULL; }
 		break;
 	case ACT_PUT_NOT: if (held) g_ptr_array_unref(held); held = NULL; break;
-	case ACT_PLACES: places_find(); zmc_go(P_PLACES, 1); return;
+	case ACT_PLACES:
+		card_note[0] = 0;
+		places_find();
+		zmc_go(P_PLACES, 1);
+		if (!work.running) zmc_every(1000, places_tick);
+		return;
+	case ACT_CARD_CLOSE: case ACT_CARD_OPEN: card_ask(arg, action == ACT_CARD_CLOSE); break;
 	case ACT_PLACE: if (arg >= 0 && arg < n_places) go_to(places[arg].path, 1); return;
 	case ACT_HIDDEN: show_hidden = !show_hidden; scan_location(); break;
 	case ACT_SORT: sort_by = (sort_by + 1) % 3; scan_location(); break;

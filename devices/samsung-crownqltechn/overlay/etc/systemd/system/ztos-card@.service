@@ -1,0 +1,11 @@
+# the microSD card, open as long as it is in the slot (/usr/local/libexec/ztos-card)
+[Unit]
+Description=SD card (%i)
+BindsTo=dev-%i.device
+After=dev-%i.device
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/libexec/ztos-card open %i
+ExecStop=/usr/local/libexec/ztos-card gone %i

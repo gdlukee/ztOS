@@ -1,0 +1,7 @@
+# Files' "take out safely": fails if a file on the card is still in use
+[Unit]
+Description=Close the SD card (%i)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/ztos-card close %i
