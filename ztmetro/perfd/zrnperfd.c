@@ -26,6 +26,9 @@
  *				the tickle mode for each condition (see tickle.c):
  *				on battery, plugged in, and with the power saver
  *				profile, which wins over the other two
+ *	launch MS		from the shell: an app is opening, for MS at most (15 s);
+ *				the big rung until then. it isn't in front before its
+ *				window shows, so its load alone would never raise boost
  *	motion MS		the touch boost's lift, held for MS (at most 3 s):
  *				the shell animating on its own clock past a touch
  *
@@ -931,6 +934,7 @@ static enum boost limit_top(void) {
 }
 
 /* read the battery current and move the level; true if it moved */
+static bool launching(void);
 static bool power_update(void) {
 	static long above_since, calm_since;
 	long now = boost_ms();
@@ -952,6 +956,8 @@ static bool power_update(void) {
 			calm_since = 0;
 			if (!above_since) {
 				above_since = now;
+			} else if (launching()) {
+				above_since = now;	/* (a few seconds, over sooner this way) */
 			} else if (now - above_since >= POWER_TAKE_MS && level < POWER_LEVELS) {
 				level++;
 				power_takes++;
@@ -975,6 +981,13 @@ static bool power_update(void) {
 	fprintf(stderr, "zrnperfd: %ld mA: power limit %d\n", power_ua / 1000, level);
 	power_level = level;
 	return true;
+}
+
+/* an app is opening (the shell's "launch MS") */
+#define LAUNCH_MAX_MS	15000
+static long launch_until;
+static bool launching(void) {
+	return launch_until && boost_ms() < launch_until && boost_live() && profile != POWERSAVE;
 }
 
 /* Look at what the app in front and the shell have used since the last look,
@@ -1090,6 +1103,10 @@ static bool boost_sample(void) {
 	}
 	if (boost < floor) {
 		boost = floor;		/* an app just opened: leave idle0 at once */
+	}
+	if (boost < BIG && launching()) {
+		boost = BIG;		/* (the limits are applied after this) */
+		calm_since = 0;
 	}
 	if (boost < BIG && top >= BIG && policy_of(front_pid) == POLICY_BIG) {
 		boost = BIG;		/* it asked for the big cores while it is in front */
@@ -1533,6 +1550,11 @@ static int command(char *line, bool persist) {
 		if (hz > 0) motion_hz = hz;
 		fprintf(stderr, "zrnperfd: motion hold at %ld kHz, GPU %ld Hz\n", motion_khz, motion_hz);
 		return 0;
+	}
+	if (strcmp(what, "launch") == 0) {
+		long ms = atol(value);
+		launch_until = ms > 0 ? boost_ms() + (ms > LAUNCH_MAX_MS ? LAUNCH_MAX_MS : ms) : 0;
+		return 0;	/* (the next look sees it, within a quarter of a second) */
 	}
 	if (strcmp(what, "motion") == 0) {
 		long ms = atol(value);

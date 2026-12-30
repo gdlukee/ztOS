@@ -1159,9 +1159,9 @@ struct zt_server {
 	uint32_t prox_guard_until;	/* now_ms() before which touches still count for nothing */
 	int screen_timeout;		/* seconds of no input before the screen sleeps; 0: never */
 	uint32_t idle_armed_ms;
+	bool note_lit;			/* on for a message only, until something is touched */
 	struct wl_event_source *idle_timer;
 	enum { PO_OFF = 0, PO_OPEN, PO_DISMISSING, PO_SLIDING_OUT, PO_GOODBYE } poweroff_state;
-	bool note_lit;			/* on for a message only, until something is touched */
 	bool poweroff_preview, poweroff_dragging, poweroff_asked;
 	float poweroff_y, poweroff_bg_alpha, poweroff_curtain_alpha, poweroff_goodbye_alpha;
 	uint32_t poweroff_bounce_start;
@@ -11779,6 +11779,7 @@ static void launch_core(struct zt_server *server, const char *command) {
 	server->launch_ms = launch_at;
 	server->loading_since = server->launch_ms;
 	wlr_log(WLR_INFO, "launched '%s' as %d", command, pid);
+	perf_tell("launch 15000\n");	/* full speed till its window is up (first frame) */
 	/* turnstile: Start swings away now, the app swings in when it maps */
 	if (!desk_on(server)) start_turn(server, true, 0);
 	wl_event_source_timer_update(server->launch_timer, LAUNCH_WAIT_MS);
@@ -14674,6 +14675,7 @@ static void xdg_toplevel_commit(struct wl_listener *listener, void *data) {
 	}
 	if (first_frame) {
 		struct wlr_box *fg = &xdg->geometry;
+		perf_tell("launch 1500\n");	/* (it still loads what's in the window) */
 		wlr_log(WLR_INFO, "app '%s': first frame %dx%d (buffer %dx%d, scale %d), asked %dx%d",
 			app_name(toplevel), fg->width, fg->height, xdg->surface->current.buffer_width,
 			xdg->surface->current.buffer_height, xdg->surface->current.scale, toplevel->sent_w, toplevel->sent_h);
@@ -14736,16 +14738,6 @@ static void server_new_xdg_toplevel(struct wl_listener *listener, void *data) {
 	wl_signal_add(&xdg_toplevel->events.destroy, &toplevel->destroy);
 }
 
-static void xdg_popup_commit(struct wl_listener *listener, void *data) {
-	struct zt_popup *popup = wl_container_of(listener, popup, commit);
-	if (popup->xdg_popup->base->initial_commit) {
-		wlr_xdg_surface_schedule_configure(popup->xdg_popup->base);
-	}
-}
-
-static void xdg_popup_destroy(struct wl_listener *listener, void *data) {
-	struct zt_popup *popup = wl_container_of(listener, popup, destroy);
-	wl_list_remove(&popup->commit.link);
 /* keep a menu inside its app: one opened near the edge went off the screen.
  * in Desktop Mode it may leave its window */
 static void popup_place(struct zt_popup *popup) {
@@ -14773,24 +14765,37 @@ static void popup_place(struct zt_popup *popup) {
 	}
 }
 
-	wl_list_remove(&popup->destroy.link);
-	free(popup);
-}
+static void xdg_popup_commit(struct wl_listener *listener, void *data) {
+	struct zt_popup *popup = wl_container_of(listener, popup, commit);
+	if (popup->xdg_popup->base->initial_commit) {
 		popup_place(popup);
+		wlr_xdg_surface_schedule_configure(popup->xdg_popup->base);
+	}
+}
 
-static void server_new_xdg_popup(struct wl_listener *listener, void *data) {
-	struct wlr_xdg_popup *xdg_popup = data;
-	/* popups are drawn and hit-tested with their toplevel's surface tree */
 static void xdg_popup_reposition(struct wl_listener *listener, void *data) {
 	struct zt_popup *popup = wl_container_of(listener, popup, reposition);
 	popup_place(popup);
 }
 
+static void xdg_popup_destroy(struct wl_listener *listener, void *data) {
+	struct zt_popup *popup = wl_container_of(listener, popup, destroy);
+	wl_list_remove(&popup->commit.link);
+	wl_list_remove(&popup->reposition.link);
+	wl_list_remove(&popup->destroy.link);
+	free(popup);
+}
+
+static void server_new_xdg_popup(struct wl_listener *listener, void *data) {
+	struct wlr_xdg_popup *xdg_popup = data;
+	/* popups are drawn and hit-tested with their toplevel's surface tree */
 	struct zt_popup *popup = calloc(1, sizeof(*popup));
+	popup->server = wl_container_of(listener, popup->server, new_xdg_popup);
 	popup->xdg_popup = xdg_popup;
 	popup->commit.notify = xdg_popup_commit;
-	wl_list_remove(&popup->reposition.link);
 	wl_signal_add(&xdg_popup->base->surface->events.commit, &popup->commit);
+	popup->reposition.notify = xdg_popup_reposition;
+	wl_signal_add(&xdg_popup->events.reposition, &popup->reposition);
 	popup->destroy.notify = xdg_popup_destroy;
 	wl_signal_add(&xdg_popup->events.destroy, &popup->destroy);
 }
@@ -14798,12 +14803,9 @@ static void xdg_popup_reposition(struct wl_listener *listener, void *data) {
 /* Apps are asked not to draw their own title bars: there is nothing to drag. */
 static void decoration_request_mode(struct wl_listener *listener, void *data) {
 	struct zt_decoration *d = wl_container_of(listener, d, request_mode);
-	popup->server = wl_container_of(listener, popup->server, new_xdg_popup);
 	if (d->deco->toplevel->base->initialized) {
 		wlr_xdg_toplevel_decoration_v1_set_mode(d->deco,
 			WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
-	popup->reposition.notify = xdg_popup_reposition;
-	wl_signal_add(&xdg_popup->events.reposition, &popup->reposition);
 	}
 }
 
@@ -14831,12 +14833,12 @@ static void server_new_decoration(struct wl_listener *listener, void *data) {
 
 #define OSK_TAP_MS	1500	/* (see text_input_enable) */
 #define OSK_ANSWER_MS	250
+static void osk_show_tapped(struct zt_server *server);
+static int osk_tap_wait(struct zt_server *server);
 static void text_input_commit(struct wl_listener *listener, void *data) {
 	struct zt_text_input *ti = wl_container_of(listener, ti, commit);
 	struct zt_server *server = ti->server;
 	if (!(ti->input->current.features & WLR_TEXT_INPUT_V3_FEATURE_CURSOR_RECTANGLE) || !server->shown) {
-static void osk_show_tapped(struct zt_server *server);
-static int osk_tap_wait(struct zt_server *server);
 		return;
 	}
 	struct wlr_box *r = &ti->input->current.cursor_rectangle;
@@ -14865,10 +14867,6 @@ static int osk_tap_wait(struct zt_server *server);
  * (autofocus, a page loaded, the window coming back) does not pull the
  * keyboard up over it; it waits for the next tap. (text_input_enable) */
 
-/* Telegram and its forks put the cursor in the message box as soon as a chat
- * opens. only show the keyboard when the box itself is tapped, so the chat
- * can be read first */
-static bool osk_tap_counts(struct zt_server *server, struct zt_text_input *ti) {
 /* where the cursor of the field in use is, below the status bar in screen points */
 static bool osk_field(struct zt_server *server, struct zt_text_input *ti, double *top, double *bottom) {
 	if (!server->shown || !ti || !(ti->input->current.features & WLR_TEXT_INPUT_V3_FEATURE_CURSOR_RECTANGLE)) {
@@ -14916,11 +14914,11 @@ static int osk_tap_fired(void *data) {
 	return 0;
 }
 
+/* Telegram and its forks put the cursor in the message box as soon as a chat
+ * opens. only show the keyboard when the box itself is tapped, so the chat
+ * can be read first */
+static bool osk_tap_counts(struct zt_server *server, struct zt_text_input *ti) {
 	const char *id = server->shown ? server->shown->xdg_toplevel->app_id : NULL;
-	if (!id || (!strcasestr(id, "telegram") && !strcasestr(id, "ayugram")) || !ti ||
-			!(ti->input->current.features & WLR_TEXT_INPUT_V3_FEATURE_CURSOR_RECTANGLE)) {
-		return true;
-	}
 	if (server->osk_put_away) {
 		/* only the field itself: where it was tapped before (it may move with
 		 * the app's bottom), or where the app says it is. Telegram's is some
@@ -14929,6 +14927,10 @@ static int osk_tap_fired(void *data) {
 		double moved = app_bottom(server) - server->osk_field_h;
 		return ti && (fabs(y - server->osk_field_y) < 28 || fabs(y - server->osk_field_y - moved) < 28 ||
 			(osk_field(server, ti, &top, &bottom) && y > top - 24 && y < bottom + 24));
+	}
+	if (!id || (!strcasestr(id, "telegram") && !strcasestr(id, "ayugram")) || !ti ||
+			!(ti->input->current.features & WLR_TEXT_INPUT_V3_FEATURE_CURSOR_RECTANGLE)) {
+		return true;
 	}
 	struct wlr_box *r = &ti->input->current.cursor_rectangle;
 	struct wlr_box *geo = &server->shown->xdg_toplevel->base->geometry;
@@ -14948,10 +14950,6 @@ static struct zt_text_input *text_input_on(struct zt_server *server) {
 	return NULL;
 }
 
-static void text_input_enable(struct wl_listener *listener, void *data) {
-	struct zt_text_input *ti = wl_container_of(listener, ti, enable);
-	struct zt_server *server = ti->server;
-	if (server->shown) {
 /* the user put the keyboard away. the app isn't told, so it won't ask for it
  * again while the same field is in use: watch for a tap on the field */
 static void osk_dismiss(struct zt_server *server) {
@@ -14963,10 +14961,14 @@ static void osk_dismiss(struct zt_server *server) {
 	}
 }
 
+static void text_input_enable(struct wl_listener *listener, void *data) {
+	struct zt_text_input *ti = wl_container_of(listener, ti, enable);
+	struct zt_server *server = ti->server;
+	server->osk_put_away = false;	/* (another field, or the same one asked for again) */
+	if (server->shown) {
 		server->shown->text_input = true;
 	}
 	if (now_ms() - server->client_tap_ms > OSK_TAP_MS || !osk_tap_counts(server, ti)) {
-	server->osk_put_away = false;	/* (another field, or the same one asked for again) */
 		server->osk_pending = true;
 		server->osk_pending_tap = server->client_tap_ms;
 		return;
@@ -16136,6 +16138,22 @@ static void note_ring(struct zt_server *server) {
 	ui_sound(server, UIS_NOTIFY);
 }
 
+/* a text message lights the lock screen for a moment, as a phone does. other
+ * apps only make their sound */
+#define NOTE_LIT_MS	8000
+static void screen_set(struct zt_server *server, bool on);
+static void note_light(struct zt_server *server, const char *app) {
+	if (strcmp(app, "Messaging") || server->prox_blank || (server->screen_on && !server->going_dark)) {
+		return;
+	}
+	screen_set(server, true);
+	if (!server->screen_on || !server->idle_timer) {
+		return;
+	}
+	server->note_lit = true;
+	wl_event_source_timer_update(server->idle_timer, NOTE_LIT_MS);
+}
+
 static void note_add_from(struct zt_server *server, const char *who, const char *app, const char *title, const char *text) {
 	notes_push(server);
 	snprintf(server->notes[0].app, sizeof(server->notes[0].app), "%s", app);
@@ -16158,6 +16176,7 @@ static void note_add_from(struct zt_server *server, const char *who, const char 
 	if (server->width == 0) {
 		return;	/* no screen yet: it is in the list when there is one */
 	}
+	note_light(server, app);
 	g_sys_toast[0] = 0;	/* (a notification takes the banner from the shell's word) */
 	draw_toast(server);
 	animate(server, &server->toast_y, 1.0f, 300, 0, false);  /* swivel in */
@@ -16254,22 +16273,6 @@ static void draw_dialog(struct zt_server *server) {
 
 	bool stack_buttons = false;
 	if (server->dialog_btn2[0]) {
-/* a text message lights the lock screen for a moment, as a phone does. other
- * apps only make their sound */
-#define NOTE_LIT_MS	8000
-static void screen_set(struct zt_server *server, bool on);
-static void note_light(struct zt_server *server, const char *app) {
-	if (strcmp(app, "Messaging") || server->prox_blank || (server->screen_on && !server->going_dark)) {
-		return;
-	}
-	screen_set(server, true);
-	if (!server->screen_on || !server->idle_timer) {
-		return;
-	}
-	server->note_lit = true;
-	wl_event_source_timer_update(server->idle_timer, NOTE_LIT_MS);
-}
-
 		double btn_gap = 12.0;
 		double half_w = (content_w - btn_gap) / 2.0;
 		double tw1 = text_width(server->dialog_btn1, FONT_REGULAR, 15.0);
@@ -16292,7 +16295,6 @@ static void note_light(struct zt_server *server, const char *app) {
 	server->dialog_btn_y = btn_y;
 	server->dialog_btn_h = btn_h;
 
-	note_light(server, app);
 	/* Render dialog */
 	cairo_t *cr;
 	struct zt_buffer *buffer = zt_buffer_create(server, (int)w, (int)total_h, &cr);
@@ -17431,6 +17433,7 @@ static void activity(struct zt_server *server) {
 		return;
 	}
 	server->idle_armed_ms = now ? now : 1;
+	server->note_lit = false;
 	wl_event_source_timer_update(server->idle_timer, server->screen_timeout * 1000);
 	if (server->idle_notifier) {
 		wlr_idle_notifier_v1_notify_activity(server->idle_notifier, server->seat);
@@ -17549,7 +17552,6 @@ static void retro_launch(void *data, const char *act, const char *name) {
 	server->tapped_item = -1;
 	server->dm_launch_fired_ms = now_ms();
 	launch(server, act);
-	server->note_lit = false;
 }
 
 static void retro_media(void *data, int cmd) {
@@ -19934,10 +19936,6 @@ static void touch_end(struct zt_server *server, int32_t id, uint32_t time, bool 
 	case ROLE_CLIENT:
 		wlr_seat_touch_notify_up(server->seat, time, id);
 		wlr_seat_touch_notify_frame(server->seat);
-		break;
-	default:
-		break;
-	}
 		if (p->osk_wanted && !cancelled && hypot(p->x - p->x0, p->y - p->y0) < 12) {
 			int wait = osk_tap_wait(server);
 			if (wait && server->osk_tap_timer) {
@@ -19946,6 +19944,10 @@ static void touch_end(struct zt_server *server, int32_t id, uint32_t time, bool 
 				osk_tap_fired(server);
 			}
 		}
+		break;
+	default:
+		break;
+	}
 	p->used = false;
 	if (server->rot_phase == ROT_IDLE && rot_target(server) != server->orient) {
 		damage(server);	/* a turn waiting for the finger to lift: the next frame makes it */
@@ -20831,12 +20833,12 @@ static void ctl_command(struct zt_server *server, char *line) {
 		ti_motion(server, 9000 + id, x, y, t);
 	} else if (sscanf(line, "raw up %d", &id) == 1) {
 		ti_up(server, 9000 + id, t, false);
+	} else if (!strcmp(line, "nav search")) {
+		nav_activate(server, NAV_SEARCH);
 	} else if (!strcmp(line, "nav back")) {
 		nav_activate(server, NAV_BACK);	/* as the nav bar's back pressed */
 	} else if (!strcmp(line, "touchmap open")) {
 		tm_open(server);
-	} else if (!strcmp(line, "nav search")) {
-		nav_activate(server, NAV_SEARCH);
 	} else if (!strcmp(line, "touchmap close")) {
 		tm_close(server);
 	} else if (!strcmp(line, "deadspots clear")) {
@@ -27485,11 +27487,11 @@ int main(int argc, char *argv[]) {
 	server.key_repeat_timer = wl_event_loop_add_timer(server.loop, key_repeat_fired, &server);
 	server.repeat_index = -1;
 	server.idle_timer = wl_event_loop_add_timer(server.loop, idle_fired, &server);
+	server.osk_tap_timer = wl_event_loop_add_timer(server.loop, osk_tap_fired, &server);
 	server.poweroff_cancel_timer = wl_event_loop_add_timer(server.loop, poweroff_cancel_fired, &server);
 	server.poweroff_exec_timer = wl_event_loop_add_timer(server.loop, poweroff_exec_fired, &server);
 	server.poweroff_bounce_timer = wl_event_loop_add_timer(server.loop, poweroff_bounce_fired, &server);
 	uevent_init(&server);
-	server.osk_tap_timer = wl_event_loop_add_timer(server.loop, osk_tap_fired, &server);
 	wl_event_loop_add_signal(server.loop, SIGHUP, reload, &server);
 	server.launch_timer = wl_event_loop_add_timer(server.loop, launch_timed_out, &server);
 	server.volume_timer = wl_event_loop_add_timer(server.loop, volume_hide, &server);
