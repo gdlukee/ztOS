@@ -418,6 +418,9 @@ def sms_in():
         paths = call_dbus(m, MM + '.Modem.Messaging', 'List').unpack()[0]
     except GLib.Error:
         return
+    # ModemManager counts from 0 again when it restarts, so only remember
+    # what it still has. a new message would look like an old one otherwise
+    seen_sms.intersection_update(paths)
     for path in paths:
         if path in seen_sms or prop(path, MM + '.Sms', 'State', 0) != SMS_RECEIVED:
             continue

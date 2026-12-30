@@ -1159,6 +1159,7 @@ struct zt_server {
 	uint32_t idle_armed_ms;
 	struct wl_event_source *idle_timer;
 	enum { PO_OFF = 0, PO_OPEN, PO_DISMISSING, PO_SLIDING_OUT, PO_GOODBYE } poweroff_state;
+	bool note_lit;			/* on for a message only, until something is touched */
 	bool poweroff_preview, poweroff_dragging, poweroff_asked;
 	float poweroff_y, poweroff_bg_alpha, poweroff_curtain_alpha, poweroff_goodbye_alpha;
 	uint32_t poweroff_bounce_start;
@@ -16137,6 +16138,22 @@ static void draw_dialog(struct zt_server *server) {
 
 	bool stack_buttons = false;
 	if (server->dialog_btn2[0]) {
+/* a text message lights the lock screen for a moment, as a phone does. other
+ * apps only make their sound */
+#define NOTE_LIT_MS	8000
+static void screen_set(struct zt_server *server, bool on);
+static void note_light(struct zt_server *server, const char *app) {
+	if (strcmp(app, "Messaging") || server->prox_blank || (server->screen_on && !server->going_dark)) {
+		return;
+	}
+	screen_set(server, true);
+	if (!server->screen_on || !server->idle_timer) {
+		return;
+	}
+	server->note_lit = true;
+	wl_event_source_timer_update(server->idle_timer, NOTE_LIT_MS);
+}
+
 		double btn_gap = 12.0;
 		double half_w = (content_w - btn_gap) / 2.0;
 		double tw1 = text_width(server->dialog_btn1, FONT_REGULAR, 15.0);
@@ -16159,6 +16176,7 @@ static void draw_dialog(struct zt_server *server) {
 	server->dialog_btn_y = btn_y;
 	server->dialog_btn_h = btn_h;
 
+	note_light(server, app);
 	/* Render dialog */
 	cairo_t *cr;
 	struct zt_buffer *buffer = zt_buffer_create(server, (int)w, (int)total_h, &cr);
@@ -17136,7 +17154,8 @@ static void screen_sleep(struct zt_server *server) {
 	}
 	server->going_dark = true;
 	server->dark_shown = server->dark_asleep = false;
-	ui_sound(server, UIS_LOCK);
+	if (!server->note_lit) ui_sound(server, UIS_LOCK);
+	server->note_lit = false;
 	damage(server);
 	wl_event_source_timer_update(server->dark_timer, DARK_MS);
 	int fds[2];
@@ -17323,7 +17342,7 @@ static int idle_fired(void *data) {
 	if (server->poweroff_state != PO_OFF) {
 		return 0;
 	}
-	if (server->screen_timeout > 0) {
+	if (server->screen_timeout > 0 || server->note_lit) {
 		if (server->prox_blank) {	/* at the ear: no lock in the middle of a call */
 			wl_event_source_timer_update(server->idle_timer, 15000);
 			return 0;
@@ -17414,6 +17433,7 @@ static void retro_launch(void *data, const char *act, const char *name) {
 	server->tapped_item = -1;
 	server->dm_launch_fired_ms = now_ms();
 	launch(server, act);
+	server->note_lit = false;
 }
 
 static void retro_media(void *data, int cmd) {
