@@ -1,0 +1,140 @@
+#!/bin/bash
+# the Wi-Fi hotspot, next to the phone's own Wi-Fi. Settings starts and stops
+# ztos-hotspot.service, which runs this.
+#
+#   ztos-hotspot run|clean
+#
+# the name and password are in ~/.config/ztmetro/hotspot (name=..., password=...).
+# /run/ztos-hotspot/state says how it stands, for Settings: state=starting, on,
+# stopping or failed, then devices=, via= (wifi, data, vpn or none) and why=.
+#
+# not through NetworkManager: it offers WPA-PSK and WPA-PSK-SHA256 together, the
+# BCM4361 announces only the second, and whoever joins stops the handshake
+# (reason 17). so this has its own wpa_supplicant with only WPA-PSK.
+set -u
+export LC_ALL=C	# (letters are bytes here, whatever the phone's language)
+. /etc/ztos/user.conf 2>/dev/null
+OWNER=${ZTOS_USER:-$(id -un 1000)}
+DEV=ap0 NET=10.43.0 RUN=${ZTOS_HOTSPOT_RUN:-/run/ztos-hotspot}
+CONF=${ZTOS_HOTSPOT_CONF:-$(getent passwd "$OWNER" | cut -d: -f6)/.config/ztmetro/hotspot}
+ALONE=${ZTOS_HOTSPOT_ALONE:-600}	# seconds with nobody connected until it turns itself off
+EVERY=${ZTOS_HOTSPOT_EVERY:-3}
+PRIV=$RUN/private
+
+say() {	# STATE [LINE...]
+	printf 'state=%s\n' "$1" > "$RUN/state.new"; shift
+	[ $# = 0 ] || printf '%s\n' "$@" >> "$RUN/state.new"
+	chmod 644 "$RUN/state.new"; mv "$RUN/state.new" "$RUN/state"
+}
+fail() { echo "$1"; say failed "why=$1"; exit 1; }
+
+wifi() {	# the phone's own Wi-Fi
+	local d
+	for d in /sys/class/net/*/phy80211; do
+		d=${d%/phy80211}; d=${d##*/}
+		[ "$d" != $DEV ] && [ "$d" != "*" ] && { echo "$d"; return; }
+	done
+}
+via() {	# where the internet comes from right now
+	local out
+	out=$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* dev \([^ ]*\).*/\1/p')
+	case $out in "") echo none ;; "$W") echo wifi ;; qmap*|rmnet*|wwan*) echo data ;; *) echo vpn ;; esac
+}
+
+run() {
+	local name pass i n last=$SECONDS line
+	mkdir -p "$RUN"; chmod 755 "$RUN"; say starting
+	W=$(wifi); [ -n "$W" ] || fail "Wi-Fi isn't there"
+	[ "$(nmcli radio wifi 2>/dev/null)" != disabled ] || fail "Wi-Fi is off. Turn it on first"
+	name=$(sed -n 's/^name=//p' "$CONF" 2>/dev/null | head -1)
+	pass=$(sed -n 's/^password=//p' "$CONF" 2>/dev/null | head -1)
+	[ -n "$name" ] && [ "$(printf %s "$name" | wc -c)" -le 32 ] || fail "The name has to be 1 to 32 letters long"
+	[[ $pass =~ ^[\ -~]{8,63}$ ]] || fail "The password has to be 8 to 63 plain letters or numbers"
+	(umask 077; rm -rf "$PRIV"; mkdir "$PRIV" || exit 1
+	# (the name as hex, so nothing in it can end the line)
+	cat > "$PRIV/ap.conf" <<-C
+	network={
+		ssid=$(printf %s "$name" | od -An -v -tx1 | tr -d ' \n')
+		mode=2
+		frequency=2437
+		key_mgmt=WPA-PSK
+		proto=RSN
+		pairwise=CCMP
+		group=CCMP
+		ieee80211w=0
+		psk="$pass"
+	}
+	C
+	) || fail "The hotspot could not start"
+	# who gave the phone its internet, for clean
+	nmcli -g GENERAL.CON-UUID device show "$W" 2>/dev/null > "$PRIV/home"
+	cat /proc/sys/net/ipv4/ip_forward > "$PRIV/forward"
+
+	iw dev "$W" interface add $DEV type __ap || fail "The hotspot could not start"
+	nmcli device set $DEV managed no 2>/dev/null
+	sleep 1
+	wpa_supplicant -Dnl80211 -i $DEV -c "$PRIV/ap.conf" > "$PRIV/log" 2>&1 & sup=$!
+	for i in $(seq 30); do
+		grep -q AP-ENABLED "$PRIV/log" && break
+		kill -0 $sup 2>/dev/null || break
+		sleep .5
+	done
+	grep -q AP-ENABLED "$PRIV/log" || { grep -vi psk "$PRIV/log" | tail -5; fail "The hotspot could not start"; }
+	ip addr add $NET.1/24 dev $DEV && ip link set $DEV up || fail "The hotspot could not start"
+	echo 1 > /proc/sys/net/ipv4/ip_forward
+	nft -f - <<-N || fail "Sharing could not start"
+	table ip ztos_hotspot {
+		chain out { type nat hook postrouting priority srcnat; ip saddr $NET.0/24 oifname != "$DEV" masquerade; }
+		chain fit { type filter hook forward priority mangle; tcp flags syn tcp option maxseg size set rt mtu; }
+	}
+	N
+	dnsmasq -k -u dnsmasq --conf-file=/dev/null --pid-file= --interface=$DEV --except-interface=lo --bind-interfaces \
+		--dhcp-range=$NET.10,$NET.250,1h --dhcp-leasefile="$PRIV/leases" --quiet-dhcp --log-facility=- & dns=$!
+	sleep .5
+	kill -0 $dns 2>/dev/null || fail "Sharing could not start"
+
+	line=
+	while :; do
+		kill -0 $sup 2>/dev/null && kill -0 $dns 2>/dev/null || fail "The hotspot stopped by itself"
+		i=$(cat /sys/class/net/$DEV/flags 2>/dev/null)	# (its first bit: turned on)
+		[ $((${i:-0} & 1)) = 1 ] || fail "Wi-Fi was turned off"
+		n=$(iw dev $DEV station dump | grep -c '^Station')
+		[ "$n" = 0 ] || last=$SECONDS
+		i="devices=$n via=$(via)"
+		[ "$i" = "$line" ] || { line=$i; say on "${i% *}" "${i#* }"; }
+		if [ $((SECONDS - last)) -ge "$ALONE" ]; then
+			echo "nobody connected for $((ALONE / 60)) minutes, turning off"
+			: > "$PRIV/alone"
+			exit 0
+		fi
+		sleep "$EVERY"
+	done
+}
+
+clean() {	# after it ends in any way (the service stopped its programs by now)
+	local home gw why=
+	[ -d "$PRIV" ] || return 0
+	grep -q '^state=failed' "$RUN/state" 2>/dev/null && why=$(sed -n 's/^why=//p' "$RUN/state")
+	[ -e "$PRIV/alone" ] && why="It turned itself off: nobody was connected for 10 minutes"
+	say stopping
+	W=$(wifi); home=$(cat "$PRIV/home" 2>/dev/null)
+	nft delete table ip ztos_hotspot 2>/dev/null
+	[ ! -s "$PRIV/forward" ] || cat "$PRIV/forward" > /proc/sys/net/ipv4/ip_forward
+	iw dev $DEV del 2>/dev/null
+	rm -rf "$PRIV"
+	# the chip can lose the phone's own Wi-Fi with it, and nothing notices
+	if [ -n "$home" ] && [ "$(systemctl is-system-running 2>/dev/null)" != stopping ]; then
+		sleep 2
+		gw=$(ip -4 route show default dev "$W" 2>/dev/null | awk '{ print $3; exit }')
+		if [ "$(nmcli radio wifi 2>/dev/null)" = enabled ] && { [ -z "$gw" ] || ! ping -q -c2 -W2 -I "$W" "$gw" >/dev/null 2>&1; }; then
+			nmcli -w 30 connection up uuid "$home" ifname "$W" >/dev/null 2>&1
+		fi
+	fi
+	if [ -n "$why" ]; then say failed "why=$why"; else rm -f "$RUN/state"; fi
+}
+
+case ${1:-} in
+run) run ;;
+clean) clean ;;
+*) echo "ztos-hotspot run|clean" >&2; exit 2 ;;
+esac

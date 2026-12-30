@@ -1870,8 +1870,12 @@ int main(void) {
 		/* the radio's time is up: screen off and on battery for five minutes */
 		if (wifi_sleeps && !tickle_background_count() && wifi_sleep_at && !wifi_asleep && !screen_on && !plugged &&
 				boost_ms() - wifi_sleep_at >= WIFI_SLEEP_MS) {
-			wifi_radio(false);
-			changed = 1;
+			if (access("/sys/class/net/ap0", F_OK) == 0) {
+				wifi_sleep_at = boost_ms();	/* the hotspot is on: ask again later */
+			} else {
+				wifi_radio(false);
+				changed = 1;
+			}
 		}
 		if (fds[0].revents & POLLIN) {
 			ssize_t got = read(ctl, pending + pending_len, sizeof(pending) - 1 - pending_len);

@@ -1,0 +1,11 @@
+# started and stopped by Settings > hotspot, never at boot
+[Unit]
+Description=Wi-Fi hotspot
+After=NetworkManager.service
+
+[Service]
+ExecStart=/usr/local/libexec/ztos-hotspot run
+ExecStopPost=/usr/local/libexec/ztos-hotspot clean
+TimeoutStopSec=60
+RuntimeDirectory=ztos-hotspot
+RuntimeDirectoryPreserve=yes

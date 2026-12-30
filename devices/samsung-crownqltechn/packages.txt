@@ -39,3 +39,8 @@ usbutils
 meson
 glib2-devel
 libxslt
+
+# the hotspot (ztos-hotspot): addresses for its devices, sharing, the second interface
+dnsmasq
+nftables
+iw

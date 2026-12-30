@@ -7811,8 +7811,8 @@ static bool wifi_up(void) {
 		/* Only a wireless device counts (wlp1s0 has wireless/ and phy80211):
 		 * waydroid0, a bridge, also starts with w and always has carrier. */
 		snprintf(path, sizeof(path), "/sys/class/net/%s/wireless", entry->d_name);
-		if (entry->d_name[0] == '.' || stat(path, &wst) != 0) {
-			continue;
+		if (entry->d_name[0] == '.' || !strcmp(entry->d_name, "ap0") || stat(path, &wst) != 0) {
+			continue;	/* (ap0 is the phone's own hotspot) */
 		}
 		snprintf(path, sizeof(path), "/sys/class/net/%s/carrier", entry->d_name);
 		FILE *f = fopen(path, "r");
@@ -17210,7 +17210,7 @@ static void screen_set(struct zt_server *server, bool on) {
 		}
 		perf_tell("screen off\n");
 		pin_file_pages();	/* (what Start and its libraries use, kept through the idle) */
-		if (server->wifi_suspend && wifi_up()) {
+		if (server->wifi_suspend && wifi_up() && access("/sys/class/net/ap0", F_OK) != 0) {	/* (not under a hotspot) */
 			server->wifi_suspended_by_sleep = true;
 			run_detached("nmcli", "radio", "wifi", "off");
 			server->wifi_bars = -1;

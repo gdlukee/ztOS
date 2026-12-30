@@ -26,7 +26,7 @@ heard() {
 }
 
 while sleep "$EVERY"; do
-	dev=${ZTOS_WIFI_DEV:-$(cd /sys/class/net && for d in */phy80211; do echo "${d%/*}"; break; done)}
+	dev=${ZTOS_WIFI_DEV:-$(cd /sys/class/net && for d in */phy80211; do [ "$d" = ap0/phy80211 ] || { echo "${d%/*}"; break; }; done)}
 	[ -e "/sys/class/net/$dev" ] || continue
 	case $(heard "$dev") in
 	yes) quiet=0 pause=0 next=0; continue ;;
