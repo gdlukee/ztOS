@@ -152,7 +152,7 @@ run() {
 	[ -n "$i" ] || sleep 1	# (a new one: until everybody has looked at it)
 	# the chip can be on two channels only if they are in different bands, so in
 	# the band the phone's own Wi-Fi is in, the hotspot goes on the same channel
-	home=$(iw dev "$W" link 2>/dev/null | sed -n 's/.*freq: *\([0-9]*\).*/\1/p')
+	home=$(freq); echo "$home" > "$PRIV/freq"
 	BAND= low=2437 high=5180
 	case $home in
 	24??) low=$home ;;
@@ -199,13 +199,36 @@ run() {
 	done
 }
 
+freq() { iw dev "$W" link 2>/dev/null | sed -n 's/.*freq: *\([0-9]*\).*/\1/p'; }
+
+back() {	# FREQUENCY: the phone's own Wi-Fi again, if the chip lost it. true if it's fine
+	local i=0 gw end=$((SECONDS + 6))
+	while [ $SECONDS -lt $end ]; do
+		i=$((i + 1))
+		case $(wpa_cli -p /run/wpa_supplicant -i "$W" status 2>/dev/null | sed -n 's/^wpa_state=//p') in
+		COMPLETED)
+			# (it can take a moment until it's noticed)
+			gw=$(ip -4 route show default dev "$W" 2>/dev/null | awk '{ print $3; exit }')
+			[ "$i" -gt 5 ] && [ -n "$gw" ] && ping -q -c1 -W1 -I "$W" "$gw" >/dev/null 2>&1 && return 0 ;;
+		DISCONNECTED|INACTIVE|SCANNING)
+			# its own search goes through every channel, breaks off, and waits. this
+			# one is only for the channel it was on (refused while the other runs)
+			[ -z "$1" ] || wpa_cli -p /run/wpa_supplicant -i "$W" scan freq="$1" >/dev/null 2>&1 ;;
+		"") return 1 ;;
+		esac
+		sleep .1
+	done
+	return 1
+}
+
 clean() {	# after it ends in any way (the service stopped its programs by now)
-	local home gw why=
+	local home gw at why=
 	[ -d "$PRIV" ] || return 0
 	grep -q '^state=failed' "$RUN/state" 2>/dev/null && why=$(sed -n 's/^why=//p' "$RUN/state")
 	[ -e "$PRIV/alone" ] && why="It turned itself off: nobody was connected for 10 minutes"
 	say stopping
 	W=$(wifi); home=$(cat "$PRIV/home" 2>/dev/null)
+	at=$(freq); [ -n "$at" ] || at=$(cat "$PRIV/freq" 2>/dev/null)
 	nft delete table ip ztos_hotspot 2>/dev/null
 	[ ! -s "$PRIV/forward" ] || cat "$PRIV/forward" > /proc/sys/net/ipv4/ip_forward
 	gone
@@ -213,8 +236,7 @@ clean() {	# after it ends in any way (the service stopped its programs by now)
 	# it's off now, and Settings can say so. what's left is the phone's own Wi-Fi
 	if [ -n "$why" ]; then say failed "why=$why"; else rm -f "$RUN/state"; fi
 	# the chip can lose the phone's own Wi-Fi with it, and nothing notices
-	if [ -n "$home" ] && [ "$(systemctl is-system-running 2>/dev/null)" != stopping ]; then
-		sleep 2
+	if [ -n "$home" ] && [ "$(systemctl is-system-running 2>/dev/null)" != stopping ] && ! back "$at"; then
 		gw=$(ip -4 route show default dev "$W" 2>/dev/null | awk '{ print $3; exit }')
 		if [ "$(nmcli radio wifi 2>/dev/null)" = enabled ] && { [ -z "$gw" ] || ! ping -q -c2 -W2 -I "$W" "$gw" >/dev/null 2>&1; }; then
 			nmcli -w 30 connection up uuid "$home" ifname "$W" >/dev/null 2>&1
