@@ -4887,6 +4887,7 @@ double zmc_choice(cairo_t *cr, double y, const char *title, const char *value, i
  * takes the accent colour; it closes the same way backwards. */
 #define PICKER_OPEN_MS	250
 #define PICKER_CLOSE_MS	200
+#define PICKER_TAP	0.7	/* so far open, the options take a tap */
 double zmc_picker(cairo_t *cr, double y, const char *caption, const char *const *options,
 		int count, int selected, bool open, int action) {
 	static int moving;		/* the picker that is open, opening or closing */
@@ -4913,6 +4914,7 @@ double zmc_picker(cairo_t *cr, double y, const char *caption, const char *const 
 		if (p <= 0.001) {
 			moving = 0;
 			p = 0;
+			zmc.picker_until = 0;
 		}
 	}
 	if (!zmc.configured) {
@@ -4920,8 +4922,11 @@ double zmc_picker(cairo_t *cr, double y, const char *caption, const char *const 
 	}
 	/* (by the clock, not by p: the first frame is still all shut, or all open,
 	 * and one that asked for no other stayed so until something else drew) */
-	if (zmc.configured && moving == action && now - since < (opening ? PICKER_OPEN_MS : PICKER_CLOSE_MS)) {
-		zmc.picker_until = now + 100;
+	if (zmc.configured && moving == action) {
+		/* until the end is drawn: a page that took over 100 ms to draw left
+		 * it half open, grey and with nothing to tap. the 2 s are for a
+		 * picker that is no longer on the page */
+		zmc.picker_until = now - since < (opening ? PICKER_OPEN_MS : PICKER_CLOSE_MS) ? now + 2000 : 0;
 	}
 	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
 	zmc_text(cr, caption, FONT_REGULAR, 15, x, y, w);
@@ -4956,12 +4961,12 @@ double zmc_picker(cairo_t *cr, double y, const char *caption, const char *const 
 			cairo_set_source_rgba(cr, 0, 0, 0, p);
 		}
 		zmc_text(cr, options[i], FONT_REGULAR, 17, x + 10, top + 9, w - 20);
-		if (p >= 0.999) {
+		if (open && p >= PICKER_TAP) {
 			zmc_add_hit(0, top, zmc.width, row, action, i);
 		}
 	}
 	cairo_restore(cr);
-	if (p < 0.999) {
+	if (!open || p < PICKER_TAP) {
 		zmc_add_hit(0, y - 28, zmc.width, h + 32, action, -1);
 	}
 	return y + h + 18;
