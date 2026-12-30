@@ -130,6 +130,12 @@ static const char *runtime_file(char *out, size_t size, const char *name) {
 	return out;
 }
 
+/* $XDG_RUNTIME_DIR/ztmetro.front: "PID APP-ID" of the app that is on screen,
+ * empty on Start, under the lock and with the screen off. an app's background
+ * parts read it: a window isn't told when another one covers it */
+struct zt_server;
+static void front_publish(struct zt_server *server);
+
 /* $XDG_RUNTIME_DIR/ztmetro.version: what this running shell is, for Settings'
  * About page ("key=value" lines), replaced whole so it is never half written */
 static void publish_version(void) {
@@ -5803,6 +5809,22 @@ static void walls_load(struct zt_server *server) {
 	if (server->width == 0) {
 		return;
 	}
+	/* every setting that is saved comes through here, and the photos take
+	 * about a second: only when one of them, or the screen, is another */
+	static char made[1400];
+	char want[1400];
+	struct stat ls = {0}, ss = {0};
+	stat(server->lock_wall_path, &ls);
+	stat(server->start_wall_path, &ss);
+	snprintf(want, sizeof(want), "%s|%lld.%ld|%lld|%s|%lld.%ld|%lld|%d|%d|%.4f",
+		server->lock_wall_path, (long long)ls.st_mtim.tv_sec, ls.st_mtim.tv_nsec, (long long)ls.st_size,
+		server->start_wall_path, (long long)ss.st_mtim.tv_sec, ss.st_mtim.tv_nsec, (long long)ss.st_size,
+		(int)server->width, (int)server->height, (double)server->scale);
+	if (!strcmp(want, made) && (server->lock_wall || !server->lock_wall_path[0]) &&
+			(server->wall_h > 0 || !server->start_wall_path[0])) {
+		return;
+	}
+	snprintf(made, sizeof(made), "%s", want);
 	if (server->lock_wall) {
 		cairo_surface_destroy(server->lock_wall);
 		server->lock_wall = NULL;
@@ -9129,6 +9151,7 @@ static void lock(struct zt_server *server) {
 		return;
 	}
 	server->locked = true;
+	front_publish(server);
 	server->switcher = false;
 	server->switch_t = 0.0f;
 	animate(server, &server->switch_t, 0.0f, 1, 0, true);
@@ -11338,6 +11361,27 @@ static void waydroid_power_request(const char *state) {
 	}
 }
 
+static void front_publish(struct zt_server *server) {
+	static char written[300] = "?";
+	char now[300] = "", path[256], tmp[272];
+	struct zt_toplevel *t = server->shown;
+	if (t && server->screen_on && !server->locked) {
+		pid_t pid = 0;
+		wl_client_get_credentials(wl_resource_get_client(t->xdg_toplevel->resource), &pid, NULL, NULL);
+		snprintf(now, sizeof(now), "%d %s\n", (int)pid, t->xdg_toplevel->app_id ? t->xdg_toplevel->app_id : "-");
+	}
+	if (!strcmp(now, written)) {
+		return;
+	}
+	runtime_file(path, sizeof(path), "ztmetro.front");
+	snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+	FILE *f = fopen(tmp, "w");
+	if (!f) return;
+	fputs(now, f);
+	if (fclose(f) == 0 && rename(tmp, path) == 0) snprintf(written, sizeof(written), "%s", now);
+	else unlink(tmp);
+}
+
 static void show_toplevel(struct zt_server *server, struct zt_toplevel *toplevel) {
     bg_reload();
     if (toplevel) toplevel->background_hidden = false;
@@ -11383,6 +11427,7 @@ static void show_toplevel(struct zt_server *server, struct zt_toplevel *toplevel
 	}
 	wl_event_source_timer_update(server->launch_timer, 0);
 	server->shown = toplevel;
+	front_publish(server);
 	waydroid_rewaking = false;
 	const char *runtime_app_id = toplevel && toplevel->xdg_toplevel ?
 		toplevel->xdg_toplevel->app_id : NULL;
@@ -14488,6 +14533,7 @@ static bool waydroid_rewake(struct zt_server *server, struct zt_toplevel *toplev
 	prepare_loading(server);
 	server->shown = NULL;
 	server->leaving = NULL;
+	front_publish(server);
 	wlr_seat_keyboard_notify_clear_focus(server->seat);
 	text_inputs_focus(server, NULL);
 	osk_show(server, false);
@@ -16956,6 +17002,7 @@ static void screen_set(struct zt_server *server, bool on) {
 	}
 	wlr_output_state_finish(&state);
 	server->screen_on = on;
+	front_publish(server);
 	if (on) {
 		server->screen_on_ms = now_ms() | 1;	/* (for the sensor's `instant`: rot_step) */
 	}
@@ -17805,6 +17852,7 @@ static void lock_open(struct zt_server *server) {
 	explicit_bzero(server->pc_typed, sizeof(server->pc_typed));
 	wl_event_source_timer_update(server->pc_tick_timer, 0);
 	server->locked = false;
+	front_publish(server);
 	server->unlock_ms = now_ms() | 1;
 	if (!server->boot_logo_done) {
 		char marker[256];
@@ -22920,6 +22968,7 @@ static void call_end_begin(struct zt_server *server, bool close_after) {
 	if (ph && server->shown == ph) {
 		if (b && b->mapped && b != ph) {
 			server->shown = b;
+			front_publish(server);
 			wlr_xdg_toplevel_set_activated(ph->xdg_toplevel, false);
 			wlr_xdg_toplevel_set_activated(b->xdg_toplevel, true);
 			wl_list_remove(&b->link);
@@ -22929,6 +22978,7 @@ static void call_end_begin(struct zt_server *server, bool close_after) {
 			text_inputs_focus(server, b->xdg_toplevel->base->surface);
 		} else {
 			server->shown = NULL;
+			front_publish(server);
 			wlr_xdg_toplevel_set_activated(ph->xdg_toplevel, false);
 			wlr_seat_keyboard_notify_clear_focus(server->seat);
 			text_inputs_focus(server, NULL);
@@ -26798,6 +26848,7 @@ static int reload(int signal_number, void *data) {
 	int strength = server->haptic_strength;
 	int ring_before = server->ring_volume;
 	int theme = server->theme;
+	uint32_t began = now_ms();
 	load_config(server);
 	if (server->style_config != server->style) {
 		/* the settings app chose the other style: the session starts again */
@@ -26950,8 +27001,8 @@ static int reload(int signal_number, void *data) {
 			draw_osk(server);
 		}
 	}
-	wlr_log(WLR_INFO, "configuration reloaded: accent %06x, %d columns, haptics %s",
-		server->accent, server->units / 2, server->haptics_enabled ? "on" : "off");
+	wlr_log(WLR_INFO, "configuration reloaded in %u ms: accent %06x, %d columns, haptics %s",
+		now_ms() - began, server->accent, server->units / 2, server->haptics_enabled ? "on" : "off");
 	return 0;
 }
 
