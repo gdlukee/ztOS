@@ -444,8 +444,9 @@ struct zt_toplevel {
 };
 
 struct zt_popup {
+	struct zt_server *server;
 	struct wlr_xdg_popup *xdg_popup;
-	struct wl_listener commit, destroy;
+	struct wl_listener commit, reposition, destroy;
 };
 
 struct zt_decoration {
@@ -14737,16 +14738,50 @@ static void xdg_popup_commit(struct wl_listener *listener, void *data) {
 static void xdg_popup_destroy(struct wl_listener *listener, void *data) {
 	struct zt_popup *popup = wl_container_of(listener, popup, destroy);
 	wl_list_remove(&popup->commit.link);
+/* keep a menu inside its app: one opened near the edge went off the screen.
+ * in Desktop Mode it may leave its window */
+static void popup_place(struct zt_popup *popup) {
+	struct zt_server *server = popup->server;
+	struct wlr_surface *up = popup->xdg_popup->parent;
+	struct wlr_xdg_surface *xdg = NULL;
+	while (up && (xdg = wlr_xdg_surface_try_from_wlr_surface(up)) && xdg->role == WLR_XDG_SURFACE_ROLE_POPUP) {
+		up = xdg->popup ? xdg->popup->parent : NULL;
+	}
+	if (!up || !xdg || xdg->role != WLR_XDG_SURFACE_ROLE_TOPLEVEL || desk_on(server)) {
+		return;
+	}
+	struct wlr_box room = xdg->geometry;	/* (the app fills its area) */
+	if (room.width > 0 && room.height > 0) {
+		wlr_xdg_popup_unconstrain_from_box(popup->xdg_popup, &room);
+	}
+	/* drawn at its app's scale, so it's told that one (app_zoom_tell) */
+	struct zt_toplevel *t;
+	wl_list_for_each(t, &server->toplevels, link) {
+		if (t->xdg_toplevel->base == xdg && t->zoom_sent > 0.0f) {
+			struct wlr_surface *surface = popup->xdg_popup->base->surface;
+			wlr_fractional_scale_v1_notify_scale(surface, server->scale * t->zoom_sent);
+			wlr_surface_set_preferred_buffer_scale(surface, (int32_t)ceilf(server->scale * t->zoom_sent));
+		}
+	}
+}
+
 	wl_list_remove(&popup->destroy.link);
 	free(popup);
 }
+		popup_place(popup);
 
 static void server_new_xdg_popup(struct wl_listener *listener, void *data) {
 	struct wlr_xdg_popup *xdg_popup = data;
 	/* popups are drawn and hit-tested with their toplevel's surface tree */
+static void xdg_popup_reposition(struct wl_listener *listener, void *data) {
+	struct zt_popup *popup = wl_container_of(listener, popup, reposition);
+	popup_place(popup);
+}
+
 	struct zt_popup *popup = calloc(1, sizeof(*popup));
 	popup->xdg_popup = xdg_popup;
 	popup->commit.notify = xdg_popup_commit;
+	wl_list_remove(&popup->reposition.link);
 	wl_signal_add(&xdg_popup->base->surface->events.commit, &popup->commit);
 	popup->destroy.notify = xdg_popup_destroy;
 	wl_signal_add(&xdg_popup->events.destroy, &popup->destroy);
@@ -14755,9 +14790,12 @@ static void server_new_xdg_popup(struct wl_listener *listener, void *data) {
 /* Apps are asked not to draw their own title bars: there is nothing to drag. */
 static void decoration_request_mode(struct wl_listener *listener, void *data) {
 	struct zt_decoration *d = wl_container_of(listener, d, request_mode);
+	popup->server = wl_container_of(listener, popup->server, new_xdg_popup);
 	if (d->deco->toplevel->base->initialized) {
 		wlr_xdg_toplevel_decoration_v1_set_mode(d->deco,
 			WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
+	popup->reposition.notify = xdg_popup_reposition;
+	wl_signal_add(&xdg_popup->events.reposition, &popup->reposition);
 	}
 }
 
