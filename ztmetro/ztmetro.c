@@ -7821,18 +7821,21 @@ static bool wifi_up(void) {
 		if (entry->d_name[0] == '.' || !strcmp(entry->d_name, "ap0") || stat(path, &wst) != 0) {
 			continue;	/* (ap0 is the phone's own hotspot) */
 		}
-		snprintf(path, sizeof(path), "/sys/class/net/%s/carrier", entry->d_name);
+		/* operstate first: carrier waits for the network lock, and the BCM4361
+		 * holds that for most of a second when the hotspot ends */
+		snprintf(path, sizeof(path), "/sys/class/net/%s/operstate", entry->d_name);
 		FILE *f = fopen(path, "r");
 		if (f) {
-			up = fgets(state, sizeof(state), f) && state[0] == '1';
+			if (!fgets(state, sizeof(state), f)) state[0] = 0;
 			fclose(f);
 		}
-		if (!up) {
-			snprintf(path, sizeof(path), "/sys/class/net/%s/operstate", entry->d_name);
+		up = strncmp(state, "up", 2) == 0 || strncmp(state, "dormant", 7) == 0;
+		if (!up && (!state[0] || strncmp(state, "unknown", 7) == 0)) {
+			/* (a driver that doesn't say) */
+			snprintf(path, sizeof(path), "/sys/class/net/%s/carrier", entry->d_name);
 			f = fopen(path, "r");
 			if (f) {
-				up = fgets(state, sizeof(state), f) &&
-					(strncmp(state, "up", 2) == 0 || strncmp(state, "dormant", 7) == 0);
+				up = fgets(state, sizeof(state), f) && state[0] == '1';
 				fclose(f);
 			}
 		}
