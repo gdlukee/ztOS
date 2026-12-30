@@ -235,16 +235,10 @@ static bool wifi_asleep, wifi_sleeps = true;
 static long wifi_sleep_at;
 #define WIFI_SLEEP_MS	300000
 
-/* ztos-hotspot's own interface, turned on (the chip doesn't always let it go
- * when the hotspot ends; then it stays, turned off) */
+/* the hotspot is on: ztos-hotspot keeps this file for as long. (its interface
+ * says nothing: the chip doesn't always let it go when the hotspot ends) */
 static bool hotspot_on(void) {
-	unsigned flags = 0;
-	FILE *f = fopen("/sys/class/net/ap0/flags", "r");
-	if (f) {
-		if (fscanf(f, "%x", &flags) != 1) flags = 0;
-		fclose(f);
-	}
-	return flags & 1;	/* IFF_UP */
+	return access("/run/ztos-hotspot/guests", F_OK) == 0;
 }
 
 static void wifi_radio(bool on) {

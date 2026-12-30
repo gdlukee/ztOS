@@ -40,6 +40,7 @@ static struct {
 	char guest[18];				/* the MAC on the guest page */
 	int focus;				/* the box: 1 name, 2 password, 0 none */
 	pid_t job;				/* systemctl, while it runs */
+	pid_t ending;				/* the same, once the hotspot is off but systemctl isn't done */
 	bool want;				/* what it was asked for */
 	char note[120];
 } hs;
@@ -206,6 +207,18 @@ static void hs_tick(void) {
 		}
 	}
 	hs_load();
+	if (hs.ending > 0 && waitpid(hs.ending, NULL, WNOHANG) != 0) hs.ending = 0;
+	if (hs.job > 0 && !hs.want && !hs.state[0] && hs.ending <= 0) {
+		/* it's off. the service still looks after the phone's own Wi-Fi for a moment */
+		hs.ending = hs.job;
+		hs.job = 0;
+		zmc_busy(false);
+	}
+	/* looked at more often while it changes */
+	static bool quick;
+	bool changing = hs.job > 0 || !strcmp(hs.state, "starting") || !strcmp(hs.state, "stopping");
+	if (quick != changing) zmc_every(changing ? 250 : 1000, hs_tick);
+	quick = changing;
 	/* drawn again only when something is different */
 	size_t at = (size_t)snprintf(now, sizeof(now), "%s %s %s %d %s", hs.state, hs.via, hs.band, hs.devices, hs.why);
 	for (int i = 0; i < hs.n_guests && at < sizeof(now); i++) {

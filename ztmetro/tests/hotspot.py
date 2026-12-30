@@ -10,7 +10,7 @@ open(f"{OUT}/bin/systemctl", "w").write('''#!/bin/bash
 echo "$*" >> /tmp/out/asked
 sleep 1
 [ ! -e /tmp/out/refuse ] || exit 1
-case $1 in stop) rm -f /run/ztos-hotspot/state ;; *) printf 'state=on\\ndevices=0\\nvia=wifi\\n' > /run/ztos-hotspot/state ;; esac
+case $1 in stop) rm -f /run/ztos-hotspot/state; sleep "$(cat /tmp/out/slow 2>/dev/null || echo 0)" ;; *) printf 'state=on\\ndevices=0\\nvia=wifi\\n' > /run/ztos-hotspot/state ;; esac
 ''')
 os.chmod(f"{OUT}/bin/systemctl", 0o755)
 log = open(f"{OUT}/log", "wb")
@@ -60,14 +60,18 @@ tap(*SWITCH, 2.5); picture("on")
 check("tapped again while it is starting: nothing more asked", len(asked()) == 1)
 tap(*SWITCH, 3)
 check("off: the service is stopped", asked()[1:] == ["stop ztos-hotspot.service"] and not os.path.exists(STATE))
+open(f"{OUT}/slow", "w").write("5"); tap(*SWITCH, 3); tap(*SWITCH, 2.5); picture("ending"); tap(*SWITCH, 1)
+check("off shows before the service is done: on again is asked at once", asked()[2:] == ["start ztos-hotspot.service", "stop ztos-hotspot.service", "start ztos-hotspot.service"])
+os.remove(f"{OUT}/slow"); time.sleep(4); tap(*SWITCH, 3)
+ASKED = len(asked())
 open(f"{OUT}/refuse", "w"); tap(*SWITCH, 3); picture("refused"); os.remove(f"{OUT}/refuse")
-check("a start that fails leaves it off", asked()[2:] == ["start ztos-hotspot.service"])
+check("a start that fails leaves it off", asked()[ASKED:] == ["start ztos-hotspot.service"])
 # setup: the name typed, the band and mobile data picked, then saved. (y is found on the page: 28 below --render)
 tap(100, SETUP_OFF); picture("setup")
 tap(180, 170, 1.5); tap(17, 503, .6); tap(330, 670, .6); tap(330, 670, 1.2)	# (q, then Enter to "Password", then Enter puts the keyboard away)
 tap(180, 332); tap(180, 380); tap(330, 386); picture("chosen"); tap(100, 452); picture("saved")
 check("setup: name, band and mobile data saved, the password as it was",
-    conf() == {**made, "name": made["name"] + "q", "band": "5", "data": "no"} and len(asked()) == 3)
+    conf() == {**made, "name": made["name"] + "q", "band": "5", "data": "no"} and len(asked()) == ASKED + 1)
 tell("nav back"); time.sleep(1.5)
 # guests
 tap(*SWITCH, 2.5)
@@ -81,7 +85,7 @@ tap(100, 425, .6); check("block: kept in the file, with its name", conf().get("b
 open(G, "w").close(); open(STATE, "w").write("state=on\ndevices=0\nvia=wifi\nband=5\n"); time.sleep(1.8); picture("left")
 tell("nav back"); time.sleep(1.5); tap(100, SETUP_ON, 1.5); picture("blocked")
 tap(100, BLOCKED); check("unblock", "block" not in conf() and conf()["data"] == "no")
-check("none of it restarts the hotspot", len(asked()) == 4)
+check("none of it restarts the hotspot", len(asked()) == ASKED + 2)
 check("still running", p.poll() is None)
 p.terminate()
 sys.exit(bad)
