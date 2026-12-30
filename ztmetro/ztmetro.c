@@ -16161,12 +16161,12 @@ static void note_ring(struct zt_server *server) {
 	ui_sound(server, UIS_NOTIFY);
 }
 
-/* a text message lights the lock screen for a moment, as a phone does. other
- * apps only make their sound */
+/* a notification lights the lock screen for a moment, as a phone does. not in
+ * do not disturb, nor one that only changes quietly where it is */
 #define NOTE_LIT_MS	8000
 static void screen_set(struct zt_server *server, bool on);
-static void note_light(struct zt_server *server, const char *app) {
-	if (strcmp(app, "Messaging") || server->prox_blank || (server->screen_on && !server->going_dark)) {
+static void note_light(struct zt_server *server) {
+	if (server->prox_blank || (server->screen_on && !server->going_dark)) {
 		return;
 	}
 	screen_set(server, true);
@@ -16199,7 +16199,7 @@ static void note_add_from(struct zt_server *server, const char *who, const char 
 	if (server->width == 0) {
 		return;	/* no screen yet: it is in the list when there is one */
 	}
-	note_light(server, app);
+	note_light(server);
 	g_sys_toast[0] = 0;	/* (a notification takes the banner from the shell's word) */
 	draw_toast(server);
 	animate(server, &server->toast_y, 1.0f, 300, 0, false);  /* swivel in */

@@ -1,5 +1,5 @@
-"""Runs inside box.sh's box (APPS=tests/menu-app.py): a text message lights a dark
-screen for a moment, other notifications don't, and a menu stays on the screen."""
+"""Runs inside box.sh's box (APPS=tests/menu-app.py): a notification lights a dark
+screen for a moment, and a menu stays on the screen."""
 import os, signal, subprocess, sys, time
 OUT, HOME = "/tmp/out", "/tmp/home"
 os.makedirs(f"{HOME}/.config/ztmetro", exist_ok=True)
@@ -36,9 +36,11 @@ time.sleep(8)
 tell("screen off"); time.sleep(1.5)
 check("the screen is off", "] screen off" in text() and not lit())
 tell("notify Mail|someone|hello"); time.sleep(1.5)
-check("another app's notification: it stays off", not lit())
+check("an app's notification lights it", lit())
+time.sleep(9)
+check("then off again", not lit())
 tell("notify Messaging|someone|hello"); time.sleep(1.5)
-check("a text lights it", lit())
+check("a text lights it too", lit())
 time.sleep(5)
 check("still lit after 6 seconds", lit())
 time.sleep(4)
