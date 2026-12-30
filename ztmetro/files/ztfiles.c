@@ -842,7 +842,8 @@ static void places_tick(void) {
 			ok ? "The card is closed. You can take it out." : "Something on the card is still in use. Close it and try again.");
 	}
 	if (zmc.page != P_PLACES) {
-		if (card_job <= 0) zmc_every(0, NULL);
+		/* (not while the page still slides in: only then is it P_PLACES) */
+		if (card_job <= 0 && !zmc.anim_active) zmc_every(0, NULL);
 		return;
 	}
 	places_find();
@@ -867,7 +868,10 @@ static void card_ask(int i, bool close_it) {
 		execlp("systemctl", "systemctl", "start", unit, (char *)NULL);
 		_exit(127);
 	}
-	if (card_job > 0) zmc_busy(true);
+	if (card_job > 0) {
+		zmc_busy(true);
+		zmc_every(1000, places_tick);	/* (for its answer, whatever the timer did before) */
+	}
 	places_find();
 }
 
