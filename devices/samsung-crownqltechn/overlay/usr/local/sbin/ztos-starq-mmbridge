@@ -152,8 +152,9 @@ sim_card = {'there': True, 'absent': 0, 'next': 0.0, 'reopened': 0}
 
 
 def sim_reopen(answer):
-    """After the tray was out the modem sees the card but doesn't use it, until
-    its application is picked again. a few tries, then not until the next card."""
+    """After the tray was out, or the modem crashed and came back, it sees the
+    card but doesn't use it, until its application is picked again. a few tries,
+    then not until the next card or the next time there is a network."""
     if "Primary GW:   session doesn't exist" not in answer or 'usim (2)' not in answer:
         return
     if sim_card['reopened'] >= SIM_REOPENS:
@@ -213,10 +214,13 @@ def refresh():
         # MMModemLock: 2 SIM PIN and 4 SIM PUK stop the SIM; PIN2 and PUK2 (3, 5)
         # only guard fixed dialling; 6 and up are the network's locks
         starting = state in (0, 1)      # unknown, initializing: nothing below is filled in yet
+        sim_waits = False               # a card is there, its application isn't picked yet
         if starting:
             s['sim'] = 'ready'
         elif failed_reason == 2 or sim in ('/', None):   # MM_MODEM_STATE_FAILED_REASON_SIM_MISSING
-            s['sim'] = 'absent'
+            # also what a modem that crashed and came back says, with the card in it
+            s['sim'] = 'ready' if sim_there(reopen=True) else 'absent'
+            sim_waits = s['sim'] == 'ready'
         elif lock == 2:
             s['sim'] = 'pin'
         elif lock == 4:
@@ -229,7 +233,8 @@ def refresh():
                             (state == STATE_DISABLED or prop(m, MM + '.Modem', 'PowerState', 3) != 3))
         quality = prop(m, MM + '.Modem', 'SignalQuality', (0, False))[0]
         reg = prop(m, MM + '.Modem.Modem3gpp', 'RegistrationState', 0)
-        s['registered'] = REG.get(reg, 'searching' if starting or state == STATE_SEARCHING else 'none')
+        s['registered'] = REG.get(reg, 'searching' if starting or sim_waits or state == STATE_SEARCHING
+                                  else 'none')
         registered = s['registered'] in ('home', 'roaming')
         if registered:
             sim_card.update(there=True, absent=0, next=0.0, reopened=0)
