@@ -13539,6 +13539,22 @@ static void note_invoke(uint32_t nid) {
 	run_detached("ztnotifyd", "--invoke", id, NULL);
 }
 
+/* an SD card went in or came out (ztos-card says so): a tap opens Files' places */
+static bool note_is_card(struct zt_server *server, int i) {
+	return !server->notes[i].nid && !strcmp(server->notes[i].who, "ztfiles");
+}
+
+static void note_card_open(struct zt_server *server, int i) {
+	struct zt_toplevel *t, *files = NULL;
+	wl_list_for_each(t, &server->toplevels, link) {
+		const char *id = t->xdg_toplevel->app_id;
+		if (!files && t->mapped && id && !strcmp(id, "ztfiles")) files = t;
+	}
+	note_remove(server, i);
+	if (files) show_toplevel(server, files);
+	else launch_core(server, "ztfiles --places");
+}
+
 /* tells apps to keep their own sounds quiet. ztnotifyd reads this file and
  * passes it on ("Inhibited" in the Notifications service) */
 static void waydroid_ringer(void);
@@ -13756,6 +13772,13 @@ static void shade_activate(struct zt_server *server, int index) {
 				/* its sender opens it */
 				note_invoke(server->notes[index - 20].nid);
 				note_remove(server, index - 20);
+				draw_shade(server);
+				shade_set_open(server, false);
+				damage(server);
+				break;
+			}
+			if (note_is_card(server, index - 20)) {
+				note_card_open(server, index - 20);
 				draw_shade(server);
 				shade_set_open(server, false);
 				damage(server);
@@ -18542,6 +18565,7 @@ static void volume_tap(struct zt_server *server, double x, double y) {
 }
 
 static unsigned banner_nid;	/* the notification under that finger, if a tap opens it */
+static bool banner_card;	/* it's about the SD card (note_is_card) */
 
 /* dragging down on a banner: the banner goes away and the action centre
  * follows the finger, like from the status bar */
@@ -18749,6 +18773,7 @@ static void touch_begin(struct zt_server *server, int32_t id, double px, double 
 		/* a finger on a notification's banner puts it away, and opens it
 		 * if its sender can (behind the lock, it stays in the list) */
 		banner_nid = !g_sys_toast[0] && !server->locked && server->n_notes > 0 ? server->notes[0].nid : 0;
+		banner_card = !g_sys_toast[0] && !server->locked && server->n_notes > 0 && note_is_card(server, 0);
 		p->role = ROLE_BANNER;
 		p->index = 1;
 		return;
@@ -19518,6 +19543,7 @@ static void touch_end(struct zt_server *server, int32_t id, uint32_t time, bool 
 				wl_event_source_timer_update(server->volume_timer, 4000);
 			}
 		} else {
+			if (banner_card && !server->locked && server->n_notes > 0 && note_is_card(server, 0)) note_card_open(server, 0);
 			for (int i = 0; banner_nid && !server->locked && i < server->n_notes; i++) {
 				if (server->notes[i].nid == banner_nid) {
 					note_invoke(banner_nid);

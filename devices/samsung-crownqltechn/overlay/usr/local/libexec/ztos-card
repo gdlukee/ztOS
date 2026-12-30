@@ -18,11 +18,19 @@ say() {	# STATE NAME PATH
 	mkdir -p "${SAY%/*}"
 	printf '%s\n%s\n%s\n' "$1" "$2" "$3" > "$SAY.new" && mv "$SAY.new" "$SAY"
 }
+# a notification that opens Files. not while the phone starts: it was in already
+tell() {	# TITLE TEXT
+	local up ctl=/run/user/$OWN_UID/ztmetro.ctl
+	read -r up _ < /proc/uptime
+	[ "${up%.*}" -ge "${ZTOS_CARD_QUIET:-90}" ] && [ -p "$ctl" ] || return 0
+	timeout 2 bash -c 'printf "notifyh ztfiles|Files|%s|%s\n" "$1" "$2" > "$3"' _ "${1//|/ }" "$2" "$ctl"
+}
 where() { findmnt -rno TARGET -S "/dev/$DEV" | head -1 | sed 's/\\x20/ /g'; }
 
 case ${1:-} in
 open)
 	[ -z "$(where)" ] || exit 0
+	was=$(head -1 "$SAY" 2>/dev/null)
 	type=$(blkid -p -o value -s TYPE "/dev/$DEV")
 	name=$(blkid -p -o value -s LABEL "/dev/$DEV" | tr -d '/[:cntrl:]' | sed 's/^[. ]*//; s/ *$//')
 	name=${name:-SD card}
@@ -31,7 +39,8 @@ open)
 	vfat) opts=$mine,utf8,flush ;;	# (flush: written out soon after a copy)
 	exfat) opts=$mine ;;
 	ext4|ext3|ext2) type=ext4 opts= ;;
-	*) say unreadable "$name" "${type:-unknown}"; echo "can't open ${type:-an unknown format}"; exit 0 ;;
+	*) say unreadable "$name" "${type:-unknown}"; echo "can't open ${type:-an unknown format}"
+		tell "$name" "ztOS can't open a card in this format (${type:-unknown})."; exit 0 ;;
 	esac
 	mkdir -p "$MEDIA"
 	to=$MEDIA/$name n=2
@@ -39,6 +48,8 @@ open)
 	mkdir -p "$to"
 	if mount -t "$type" -o "nosuid,nodev,noexec,noatime${opts:+,$opts}" "/dev/$DEV" "$to"; then
 		say open "$name" "$to"
+		# (opened again from Files: known already)
+		[ "$was" = closed ] || tell "$name" "SD card, $(df -h --output=avail "$to" | tail -1 | tr -d ' ')B free. Tap to see it."
 	else
 		rmdir "$to"; say unreadable "$name" "$type"
 	fi ;;
@@ -54,6 +65,7 @@ gone)	# taken out, closed before, or the phone is going down
 	to=$(where)
 	if [ -n "$to" ]; then
 		umount "$to" 2>/dev/null || umount -l "$to"
+		[ -e "/sys/class/block/$DEV" ] || tell "${to##*/}" "The card came out while it was open. Next time, tap \"take out safely\" in Files first."
 		rmdir "$to" 2>/dev/null
 	fi
 	[ "$(head -1 "$SAY" 2>/dev/null)" = closed ] && [ -e "/sys/class/block/$DEV" ] || rm -f "$SAY" ;;

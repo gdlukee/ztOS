@@ -26,7 +26,9 @@
 #include <math.h>
 #include <pthread.h>
 #include <signal.h>
+#include <sys/inotify.h>
 #include <sys/statvfs.h>
+#include <sys/timerfd.h>
 #include <sys/wait.h>
 
 #include "portal.h"
@@ -40,7 +42,7 @@ enum page { P_LIST, P_INSTALL, P_NAME, P_DETAILS, P_PLACES };
 enum action { ACT_NONE, ACT_ITEM, ACT_MENU, ACT_CANCEL, ACT_INSTALL_DONE, ACT_UP, ACT_NEW, ACT_SELECT, ACT_SELECT_END,
 	ACT_ALL, ACT_MOVE, ACT_COPY, ACT_DELETE, ACT_PUT, ACT_PUT_NOT, ACT_STOP, ACT_NAME, ACT_NAME_DONE, ACT_PLACES,
 	ACT_PLACE, ACT_HIDDEN, ACT_SORT, ACT_EMPTY, ACT_CHOOSE, ACT_FILTER, ACT_RESTORE,
-	ACT_CARD_CLOSE, ACT_CARD_OPEN };
+	ACT_CARD_CLOSE, ACT_CARD_OPEN, ACT_REFRESH };
 enum menu_kind { MENU_NONE, MENU_OPEN, MENU_APK_INSTALL, MENU_ITEM, MENU_TRASHED, MENU_FOR_GOOD, MENU_EMPTY, MENU_REPLACE };
 
 struct file_item {
@@ -86,6 +88,8 @@ static bool pick_all;
 
 static void install_tick(void);
 static void work_tick(void);
+static void menu_close(void);
+static void folder_watch(void);
 static void show_menu(enum menu_kind kind, int row, const char *const *items, int count);
 
 static void handlers_clear(void) {
@@ -169,7 +173,9 @@ static void scan_location(void) {
 	if (dir) closedir(dir);
 	if (n_files) qsort(files, (size_t)n_files, sizeof(files[0]), file_cmp);
 	zmc_list_lock(false);
+	folder_watch();
 }
+
 
 static void human_size(off_t bytes, char out[48]) {
 	const char *units[] = { "B", "KB", "MB", "GB", "TB" };
@@ -313,6 +319,61 @@ static void work_tick(void) {
 }
 
 /* What an action is for: the selection, or the one thing held. */
+/* ---- the folder on screen, kept up to date ----------------------------------- */
+
+static int watch_fd = -1, watch_timer = -1, watch_id = -1;
+static char watched[PATH_SIZE];
+
+static void watch_wait(int ms) {
+	struct itimerspec t = { .it_value = { ms / 1000, (ms % 1000) * 1000000L } };
+	timerfd_settime(watch_timer, 0, &t, NULL);
+}
+
+/* something changed here: look again in a moment, once for a whole burst */
+static void watch_event(int fd, void *data) {
+	(void)data;
+	char buf[4096] __attribute__((aligned(8)));
+	while (read(fd, buf, sizeof(buf)) > 0) { }
+	struct itimerspec left;
+	if (timerfd_gettime(watch_timer, &left) == 0 && !left.it_value.tv_sec && !left.it_value.tv_nsec) watch_wait(600);
+}
+
+static void watch_look(int fd, void *data) {
+	(void)data;
+	uint64_t times;
+	if (read(fd, &times, sizeof(times)) < 0) return;
+	struct stat st;
+	bool gone = stat(location, &st) < 0;
+	/* not under the finger, nor while something is being chosen or named */
+	if (work.running || zmc.anim_active || zmc.touching || (!gone && (selecting || typing || menu != MENU_NONE))) {
+		watch_wait(1000);
+		return;
+	}
+	if (gone) {	/* deleted, or on a card that is out */
+		if (menu != MENU_NONE) menu_close();
+		snprintf(location, sizeof(location), "%s", home);
+		snprintf(note, sizeof(note), "That folder isn't there any more.");
+		zmc.scroll = 0;
+	}
+	scan_location();
+	if (zmc.page == P_LIST) zmc_redraw();
+}
+
+static void folder_watch(void) {
+	if (watch_fd < 0) {
+		watch_fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+		watch_timer = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
+		if (watch_fd < 0 || watch_timer < 0) return;
+		zmc_watch_fd(watch_fd, watch_event, NULL);
+		zmc_watch_fd(watch_timer, watch_look, NULL);
+	}
+	if (!strcmp(watched, location) && watch_id >= 0) return;
+	if (watch_id >= 0) inotify_rm_watch(watch_fd, watch_id);
+	watch_id = inotify_add_watch(watch_fd, location, IN_CREATE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO | IN_CLOSE_WRITE |
+		IN_DELETE_SELF | IN_MOVE_SELF | IN_ONLYDIR);
+	snprintf(watched, sizeof(watched), "%s", location);
+}
+
 static GPtrArray *targets(void) {
 	GPtrArray *out = g_ptr_array_new_with_free_func(g_free);
 	char path[PATH_SIZE];
@@ -713,6 +774,7 @@ static double draw_list(cairo_t *cr) {
 		}
 		if (n_files && (!pick || pick == PICK_OPEN_MULTIPLE)) zmc_round_button(cr, cx + at++ * step, y, "edit", "select", ACT_SELECT, 0);
 		zmc_round_button(cr, cx + at++ * step, y, "keypad", "places", ACT_PLACES, 0);
+		if (!in_trash()) zmc_round_button(cr, cx + at++ * step, y, "refresh", "refresh", ACT_REFRESH, 0);
 		y += 84;
 	}
 	if (note[0]) {
@@ -1142,6 +1204,7 @@ static void activate(int action, int arg) {
 		zmc_go(P_PLACES, 1);
 		if (!work.running) zmc_every(1000, places_tick);
 		return;
+	case ACT_REFRESH: note[0] = 0; scan_location(); break;
 	case ACT_CARD_CLOSE: case ACT_CARD_OPEN: card_ask(arg, action == ACT_CARD_CLOSE); break;
 	case ACT_PLACE: if (arg >= 0 && arg < n_places) go_to(places[arg].path, 1); return;
 	case ACT_HIDDEN: show_hidden = !show_hidden; scan_location(); break;
@@ -1254,6 +1317,12 @@ int main(int argc, char **argv) {
 		app.caps = "FOR ANOTHER APP";
 		scan_location();
 		return zmc_run(&app, P_LIST);
+	}
+	if (argc > 1 && !strcmp(argv[1], "--places")) {	/* (the notification that a card is in) */
+		scan_location();
+		places_find();
+		zmc_every(1000, places_tick);
+		return zmc_run(&app, P_PLACES);
 	}
 	if (argc > 1 && argv[1][0] == '/') {
 		const char *path = argv[1];
