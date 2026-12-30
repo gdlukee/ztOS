@@ -25,6 +25,7 @@ usable, but still a work in progress.
 | GPU | seems to work | smooth, but acceleration was never properly checked |
 | vibration | works | all patterns feel the same |
 | Wi-Fi | works | BCM4361. Wi-Fi Direct is off, see below |
+| hotspot | works | 2.4 and 5 GHz, under hotspot in Settings. shares the phone's Wi-Fi, 130 Mbit/s measured on 5 GHz. sharing mobile data isn't tried yet |
 | Bluetooth | partial | pairing works with `bluetoothctl`, the page in Settings doesn't |
 | SIM, 4G | works | the signal comes back after the tray was out |
 | calls | works | sound both ways, also when they come in with the screen off. the screen turns off at your ear |

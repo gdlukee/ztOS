@@ -7802,6 +7802,18 @@ static int read_battery(void) {
 	return found;
 }
 
+/* ztos-hotspot's own interface, turned on (the chip doesn't always let it go
+ * when the hotspot ends; then it stays, turned off) */
+static bool hotspot_on(void) {
+	unsigned flags = 0;
+	FILE *f = fopen("/sys/class/net/ap0/flags", "r");
+	if (f) {
+		if (fscanf(f, "%x", &flags) != 1) flags = 0;
+		fclose(f);
+	}
+	return flags & 1;	/* IFF_UP */
+}
+
 static bool wifi_up(void) {
 	DIR *dir = opendir("/sys/class/net");
 	struct dirent *entry;
@@ -9263,7 +9275,7 @@ static int net_tick(void *data) {
 	if (bt_state_read(server)) {
 		redraw = true;
 	}
-	bool hotspot = access("/sys/class/net/ap0", F_OK) == 0;	/* (ztos-hotspot's own interface) */
+	bool hotspot = hotspot_on();
 	if (hotspot != server->hotspot) {
 		server->hotspot = hotspot;
 		redraw = true;
@@ -17242,7 +17254,7 @@ static void screen_set(struct zt_server *server, bool on) {
 		}
 		perf_tell("screen off\n");
 		pin_file_pages();	/* (what Start and its libraries use, kept through the idle) */
-		if (server->wifi_suspend && wifi_up() && access("/sys/class/net/ap0", F_OK) != 0) {	/* (not under a hotspot) */
+		if (server->wifi_suspend && wifi_up() && !hotspot_on()) {
 			server->wifi_suspended_by_sleep = true;
 			run_detached("nmcli", "radio", "wifi", "off");
 			server->wifi_bars = -1;

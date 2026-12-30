@@ -49,6 +49,18 @@ via() {	# where the internet comes from right now
 
 conf() { sed -n "s/^$1=//p" "$CONF" 2>/dev/null | head -1; }
 
+gone() {	# the interface away. the chip can refuse it at first, so a few times
+	local i out=
+	for i in 1 2 3 4 5; do
+		[ -e "/sys/class/net/$DEV" ] || return 0
+		out=$(iw dev $DEV del 2>&1) || sleep 1
+	done
+	[ -e "/sys/class/net/$DEV" ] || return 0
+	echo "$DEV stays, turned off: $out"
+	ip addr flush dev $DEV; ip link set $DEV down
+	return 1
+}
+
 radio() {	# FREQUENCY EXTRA: start it there
 	local i
 	# (the name as hex, so nothing in it can end the line)
@@ -134,7 +146,9 @@ run() {
 	nmcli -g GENERAL.CON-UUID device show "$W" 2>/dev/null > "$PRIV/home"
 	cat /proc/sys/net/ipv4/ip_forward > "$PRIV/forward"
 
-	iw dev "$W" interface add $DEV type __ap || fail "The hotspot could not start"
+	# (one that stayed from the last time can be used again)
+	gone || echo "using it again"
+	[ -e "/sys/class/net/$DEV" ] || iw dev "$W" interface add $DEV type __ap || fail "The hotspot could not start"
 	nmcli device set $DEV managed no 2>/dev/null
 	sleep 1
 	# the chip can be on two channels only if they are in different bands, so in
@@ -195,7 +209,7 @@ clean() {	# after it ends in any way (the service stopped its programs by now)
 	W=$(wifi); home=$(cat "$PRIV/home" 2>/dev/null)
 	nft delete table ip ztos_hotspot 2>/dev/null
 	[ ! -s "$PRIV/forward" ] || cat "$PRIV/forward" > /proc/sys/net/ipv4/ip_forward
-	iw dev $DEV del 2>/dev/null
+	gone
 	rm -rf "$PRIV" "$RUN/guests"
 	# the chip can lose the phone's own Wi-Fi with it, and nothing notices
 	if [ -n "$home" ] && [ "$(systemctl is-system-running 2>/dev/null)" != stopping ]; then

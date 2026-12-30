@@ -235,6 +235,18 @@ static bool wifi_asleep, wifi_sleeps = true;
 static long wifi_sleep_at;
 #define WIFI_SLEEP_MS	300000
 
+/* ztos-hotspot's own interface, turned on (the chip doesn't always let it go
+ * when the hotspot ends; then it stays, turned off) */
+static bool hotspot_on(void) {
+	unsigned flags = 0;
+	FILE *f = fopen("/sys/class/net/ap0/flags", "r");
+	if (f) {
+		if (fscanf(f, "%x", &flags) != 1) flags = 0;
+		fclose(f);
+	}
+	return flags & 1;	/* IFF_UP */
+}
+
 static void wifi_radio(bool on) {
 	if (!on) {
 		/* Only restore a radio that this daemon actually switched off. */
@@ -1870,7 +1882,7 @@ int main(void) {
 		/* the radio's time is up: screen off and on battery for five minutes */
 		if (wifi_sleeps && !tickle_background_count() && wifi_sleep_at && !wifi_asleep && !screen_on && !plugged &&
 				boost_ms() - wifi_sleep_at >= WIFI_SLEEP_MS) {
-			if (access("/sys/class/net/ap0", F_OK) == 0) {
+			if (hotspot_on()) {
 				wifi_sleep_at = boost_ms();	/* the hotspot is on: ask again later */
 			} else {
 				wifi_radio(false);
