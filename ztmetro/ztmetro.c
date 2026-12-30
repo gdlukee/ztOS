@@ -14881,6 +14881,7 @@ static bool osk_field(struct zt_server *server, struct zt_text_input *ti, double
 }
 
 static double app_bottom(struct zt_server *server) {
+	if (!server->shown) return 0;	/* (one being closed can still ask for the keyboard) */
 	double fdx, fit = app_draw_fit(server, server->shown, &fdx);
 	return server->shown->xdg_toplevel->base->geometry.height * fit;
 }
