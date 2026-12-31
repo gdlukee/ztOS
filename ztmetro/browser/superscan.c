@@ -469,7 +469,6 @@ static gboolean fling_tick(gpointer unused) {
 	content_box(&cx, &cy, &cw, &ch);
 	gint64 now = g_get_monotonic_time();
 	double dt = fmin(32.0, (now - S.move_us) / 1000.0);
-	S.move_us = now;
 	if (!view || (!S.flinging && !webview_snap_active(view))) {
 		fling_source = 0;
 		zmc_on_frame(NULL);
@@ -479,6 +478,7 @@ static gboolean fling_tick(gpointer unused) {
 		zmc_present();
 		return G_SOURCE_CONTINUE;
 	}
+	S.move_us = now;	/* (the finger's own till here: its speed, and whether it stopped before the lift) */
 	boost(1500);
 	double max = webview_scroll_max(view);
 	for (double left = dt; left > 0; left -= 4.0) {	/* small steps: the spring is stiff */
