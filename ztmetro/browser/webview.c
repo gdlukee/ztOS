@@ -87,6 +87,7 @@ struct webview {
 	struct wl_subsurface *direct_sub;
 	struct wp_viewport *direct_view;	/* the subsurface cut to the page's box */
 	bool direct_on;		/* a WebKit frame is on the subsurface */
+	WPEBuffer *direct_next;	/* a frame in a new buffer, on when the shell has that */
 	bool direct_hidden;	/* put under Superscan's window: something of ours is in the page's place */
 	bool direct_synced;	/* in step with the window while the page is pulled past an end */
 	int direct_x, direct_y;
@@ -819,6 +820,21 @@ struct direct_ask {
 };
 enum { ASK_NONE, ASK_WAITING, ASK_FAILED };
 
+/* the shell answered about a buffer: the frame that waited for it, if one did */
+static gboolean view_render_buffer(WPEView *view, WPEBuffer *buffer, const WPERectangle *damage,
+				   guint n_damage, GError **error);
+static void direct_answered(WPEBuffer *buffer) {
+	GWeakRef *ref = g_object_get_data(G_OBJECT(buffer), "ztb-view");
+	WPEView *view = ref ? g_weak_ref_get(ref) : NULL;
+	struct webview *wv = view ? ((ZtView *)view)->wv : NULL;
+	if (wv && wv->direct_next == buffer) {
+		wv->direct_next = NULL;
+		view_render_buffer(view, buffer, NULL, 0, NULL);
+		g_object_unref(buffer);
+	}
+	if (view) g_object_unref(view);
+}
+
 static void direct_ask_free(struct direct_ask *ask) {
 	zwp_linux_buffer_params_v1_destroy(ask->params);
 	g_weak_ref_clear(&ask->buffer);
@@ -832,6 +848,7 @@ static void direct_created(void *data, struct zwp_linux_buffer_params_v1 *params
 	if (buffer) {
 		wl_buffer_add_listener(wl, &direct_buffer_listener, buffer);
 		g_object_set_data_full(G_OBJECT(buffer), "ztb-wl", wl, direct_wl_free);
+		direct_answered(buffer);
 		g_object_unref(buffer);
 	} else {
 		wl_buffer_destroy(wl);	/* WebKit let go of it meanwhile */
@@ -847,6 +864,7 @@ static void direct_failed(void *data, struct zwp_linux_buffer_params_v1 *params)
 		g_object_set_data(G_OBJECT(buffer), "ztb-ask", GINT_TO_POINTER(ASK_FAILED));
 		fprintf(stderr, "superscan: the shell could not take a %dx%d frame; Superscan draws it\n",
 			wpe_buffer_get_width(buffer), wpe_buffer_get_height(buffer));
+		direct_answered(buffer);
 		g_object_unref(buffer);
 	}
 	direct_ask_free(ask);
@@ -988,6 +1006,10 @@ static bool direct_frame(struct webview *wv, WPEBuffer *buffer) {
 static void direct_off(struct webview *wv) {
 	if (!wv->direct_on) return;
 	wv->direct_on = false;
+	/* in step with the window: it goes with the frame that has the page in it,
+	 * not before (what's under it showed: nothing, or a page from seconds ago) */
+	if (!wv->direct_synced) wl_subsurface_set_sync(wv->direct_sub);
+	wv->direct_synced = true;
 	wl_surface_attach(wv->direct_surface, NULL, 0, 0);
 	wl_surface_commit(wv->direct_surface);
 	wl_display_flush(zmc.display);
@@ -996,6 +1018,7 @@ static void direct_off(struct webview *wv) {
 
 /* the tab is gone: its subsurface with it */
 static void direct_destroy(struct webview *wv) {
+	g_clear_object(&wv->direct_next);
 	direct_off(wv);
 	if (wv->direct_view) wp_viewport_destroy(wv->direct_view);
 	if (wv->direct_sub) wl_subsurface_destroy(wv->direct_sub);
@@ -1048,12 +1071,21 @@ static gboolean view_render_buffer(WPEView *view, WPEBuffer *buffer, const WPERe
 		}
 		return TRUE;
 	}
-	/* (a hidden tab's frame stays put under the window: there is nothing to draw it over) */
-	if (wv && !wv->paused && wv->shown) direct_off(wv);
+	/* A new buffer, the shell's in a moment (WebKit takes one more now and then,
+	 * as a video is paused or resumed): the frame before it stays till then */
+	if (wv && !wv->destroying && wv->direct_on && !wv->direct_next && direct_wanted(wv) && WPE_IS_BUFFER_DMA_BUF(buffer) &&
+	    !g_object_get_data(G_OBJECT(buffer), "ztb-wl") &&
+	    GPOINTER_TO_INT(g_object_get_data(G_OBJECT(buffer), "ztb-ask")) == ASK_WAITING) {
+		wv->direct_next = g_object_ref(buffer);
+		return TRUE;
+	}
 	if (getenv("ZTB_TRACE"))
 		fprintf(stderr, "ztb-webkit %.1f %p\n", (g_get_monotonic_time() - last_tick) / 1000.0, (void *)buffer);
 	if (getenv("ZTB_TIMELINE")) fprintf(stderr, "T webkit %.1f\n", g_get_monotonic_time() / 1000.0);
-	if (!wv || !take_frame(wv, buffer)) {
+	bool taken = wv && take_frame(wv, buffer);
+	if (!taken) {
+		/* (a hidden tab's frame stays put under the window: there is nothing to draw it over) */
+		if (wv && !wv->paused && wv->shown) direct_off(wv);
 		/* no one to show it to, or copied out already: done with it now */
 		wpe_view_buffer_rendered(view, buffer);
 		wpe_view_buffer_released(view, buffer);
@@ -1073,6 +1105,7 @@ static gboolean view_render_buffer(WPEView *view, WPEBuffer *buffer, const WPERe
 		 * a frame took two vblanks on the J5 however little each step took */
 		wpe_view_buffer_rendered(view, buffer);
 	}
+	if (!wv->paused && wv->shown) direct_off(wv);	/* (now that there is a picture to draw) */
 	zmc_present();	/* after pending is set: an idle zmc draws (and acks) at once */
 	return TRUE;
 }
