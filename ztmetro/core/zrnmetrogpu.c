@@ -194,6 +194,9 @@ void zmg_size(int w, int h, int scale) {
 			fprintf(stderr, "ZrnMetroCore: the window's surface at %dx%d failed (0x%x)\n", w, h, eglGetError());
 			gpu.failed = true;
 		}
+		/* (the interval is the surface's own: at a new one's 1, a swap waits
+		 * for the shell to show the window, and the app's whole loop with it) */
+		eglSwapInterval(gpu.display, 0);
 	}
 	gpu.w = w; gpu.h = h; gpu.scale = scale;
 }
