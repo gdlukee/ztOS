@@ -1621,6 +1621,11 @@ static bool touch(int phase, int id, double x, double y, uint32_t time) {
 			double ms = (now - S.spring_us) / 1000.0;
 			held = S.spring_from * exp(-ms / SPRING_MS) * (1.0 + ms / SPRING_MS);
 			S.springing = false;
+			if (webview_inner_at(tab()->view, x - cx, y - cy)) {	/* the box's finger, not the pull's */
+				held = 0;
+				webview_overscroll(tab()->view, 0);
+				zmc_present();
+			}
 		}
 		S.down = true;
 		S.id = id;
@@ -1653,6 +1658,14 @@ static bool touch(int phase, int id, double x, double y, uint32_t time) {
 		/* a box in the page with its own scrolling (YouTube's comments): the
 		 * page's own place, its picture and its ends say nothing about it */
 		bool inner = webview_inner(view);
+		if (inner && S.pulling && !S.webkit && webview_inner_at(view, x - cx, S.down_y)) {	/* the page answered after the pull began: the box gets it */
+			S.pulling = false;
+			S.shown = 0;
+			webview_overscroll(view, 0);
+			zmc_present();
+			S.webkit = true;	/* (given up below, as any drag) */
+			S.down_y = py < S.down_y ? py + 8.5 : py - 8.5;
+		}
 		if (!inner && !S.snap && !S.pulling && S.webkit && fabs(py - S.down_y) > 8 && webview_snap_ready(view)) {
 			/* a drag: from here the picture moves, not WebKit */
 			webview_touch_cancel(view);

@@ -92,6 +92,8 @@ double webview_scroll_y(struct webview *wv);
 double webview_scroll_max(struct webview *wv);
 /* the finger went down on a box that scrolls by itself, not with the page */
 bool webview_inner(struct webview *wv);
+/* such a box was at this place the last time the page said */
+bool webview_inner_at(struct webview *wv, double x, double y);
 /* the rubber band: draw the page this many points down (+) or up (-) */
 void webview_overscroll(struct webview *wv, double points);
 /* Scrolling a picture of the whole page instead of the live page: ready when

@@ -95,6 +95,7 @@ struct webview {
 	double direct_src_y, direct_vis_h;	/* the part of it shown */
 	unsigned prepared_rev;	/* the picture's revision already on the GPU */
 	bool inner;		/* the finger is on something in the page that scrolls by itself */
+	double box[4];		/* where that was last: x, y, w, h, as parts of the page's window */
 	int page_changes;	/* the page script's count of changes to the page */
 	struct wv_delegate d;
 };
@@ -118,14 +119,17 @@ static const char scroll_script[] =
 	"addEventListener('load',c,true);document.addEventListener('DOMContentLoaded',function(){"
 	"s();try{new MutationObserver(c).observe(document.body||document.documentElement,"
 	"{childList:true,subtree:true,characterData:true});}catch(e){}});"
-	/* a finger on something that scrolls by itself (YouTube's comments), not the page */
+	/* a finger on something that scrolls by itself (YouTube's comments), not the
+	 * page: where it is, or nothing */
 	"addEventListener('touchstart',function(e){try{"
 	"var r=document.scrollingElement||document.documentElement;"
 	"var p=e.composedPath();for(var i=0;i<p.length;i++){var n=p[i];"
 	"if(n===r||n===document.body||n===document)break;"
 	"if(n.nodeType!==1||n.scrollHeight<=n.clientHeight+1)continue;"
 	"var o=getComputedStyle(n).overflowY;if(o==='auto'||o==='scroll'){"
-	"window.webkit.messageHandlers.ztinner.postMessage(1);return;}}"
+	"var b=n.getBoundingClientRect(),w=innerWidth,h=innerHeight;"
+	"window.webkit.messageHandlers.ztinner.postMessage([b.left/w,b.top/h,b.width/w,b.height/h]);return;}}"
+	"window.webkit.messageHandlers.ztinner.postMessage([0,0,0,0]);"
 	"}catch(e){}},{capture:true,passive:true});})();";
 
 #define SNAP_SCALE	2	/* pixels per point in the picture, at most (the S9's screen has 4) */
@@ -247,8 +251,15 @@ static void snap_later(struct webview *wv, int ms) {
 }
 
 static void inner_message(WebKitUserContentManager *ucm, JSCValue *value, gpointer data) {
-	(void)ucm; (void)value;
-	((struct webview *)data)->inner = true;
+	(void)ucm;
+	struct webview *wv = data;
+	if (wv->destroying || !jsc_value_is_array(value)) return;
+	for (int i = 0; i < 4; i++) {
+		JSCValue *v = jsc_value_object_get_property_at_index(value, i);
+		wv->box[i] = jsc_value_to_double(v);
+		g_object_unref(v);
+	}
+	wv->inner = wv->box[3] > 0;
 }
 
 static void scroll_message(WebKitUserContentManager *ucm, JSCValue *value, gpointer data) {
@@ -1292,7 +1303,7 @@ static void load_changed(WebKitWebView *web, WebKitLoadEvent ev, gpointer u) {
 	enum wv_load s = WV_STARTED;
 	switch (ev) {
 	case WEBKIT_LOAD_STARTED: s = WV_STARTED; break;
-	case WEBKIT_LOAD_COMMITTED: s = WV_COMMITTED; break;
+	case WEBKIT_LOAD_COMMITTED: s = WV_COMMITTED; wv->inner = false; memset(wv->box, 0, sizeof(wv->box)); break;
 	case WEBKIT_LOAD_FINISHED: s = WV_FINISHED; break;
 	default: s = WV_STARTED; break;
 	}
@@ -1796,12 +1807,21 @@ static void touch(struct webview *wv, WPEEventType type, int id, double x, doubl
 
 static struct { int id; double x, y; bool active; } finger;
 
+/* a busy page answers late (YouTube, fetching more comments after a swipe),
+ * and the finger has long moved by then: where the box was last goes till
+ * then. a wrong guess does no harm, WebKit scrolls whatever is there */
+bool webview_inner_at(struct webview *wv, double x, double y) {
+	if (!wv || wv->w <= 0 || wv->h <= 0) return false;
+	double px = x / wv->w - wv->box[0], py = y / wv->h - wv->box[1];
+	return px >= 0 && py >= 0 && px < wv->box[2] && py < wv->box[3];
+}
+
 void webview_touch_down(struct webview *wv, int id, double x, double y, unsigned time) {
 	finger.id = id;
 	finger.x = x;
 	finger.y = y;
 	finger.active = true;
-	if (wv) wv->inner = false;	/* (the page says so again) */
+	if (wv) wv->inner = webview_inner_at(wv, x, y);	/* (till the page answers) */
 	touch(wv, WPE_EVENT_TOUCH_DOWN, id, x, y, time);
 }
 
