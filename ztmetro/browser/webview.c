@@ -620,6 +620,47 @@ G_DEFINE_TYPE(ZtToplevel, zt_toplevel, WPE_TYPE_TOPLEVEL)
 G_DEFINE_TYPE(ZtView, zt_view, WPE_TYPE_VIEW)
 G_DEFINE_TYPE(ZtDisplay, zt_display, WPE_TYPE_DISPLAY)
 
+/* WPE's own gestures (tap, drag), but a drag never says it begins: at that word
+ * WebKit ties the wheel to what's under the finger till the next one. pans
+ * (webview_pan) have no beginning to give, so after a drag of WebKit's (a finger
+ * a little sideways first is enough) they all went to that place, and a box
+ * opened later (YouTube's comments) stood still till the page was loaded again */
+typedef struct { GObject parent; WPEGestureController *wpe; } ZtGesture;
+typedef struct { GObjectClass parent; } ZtGestureClass;
+static gboolean gesture_event(WPEGestureController *c, WPEEvent *e) { return wpe_gesture_controller_handle_event(((ZtGesture *)c)->wpe, e); }
+static void gesture_cancel(WPEGestureController *c) { wpe_gesture_controller_cancel(((ZtGesture *)c)->wpe); }
+static WPEGesture gesture_get(WPEGestureController *c) { return wpe_gesture_controller_get_gesture(((ZtGesture *)c)->wpe); }
+static gboolean gesture_position(WPEGestureController *c, double *x, double *y) { return wpe_gesture_controller_get_gesture_position(((ZtGesture *)c)->wpe, x, y); }
+static gboolean gesture_delta(WPEGestureController *c, double *x, double *y) { return wpe_gesture_controller_get_gesture_delta(((ZtGesture *)c)->wpe, x, y); }
+static gboolean gesture_begin(WPEGestureController *c) { (void)c; return FALSE; }
+static void zt_gesture_iface(WPEGestureControllerInterface *i) {
+	i->handle_event = gesture_event;
+	i->cancel = gesture_cancel;
+	i->get_gesture = gesture_get;
+	i->get_gesture_position = gesture_position;
+	i->get_gesture_delta = gesture_delta;
+	i->is_drag_begin = gesture_begin;
+}
+static GType zt_gesture_get_type(void);
+G_DEFINE_TYPE_WITH_CODE(ZtGesture, zt_gesture, G_TYPE_OBJECT,
+	G_IMPLEMENT_INTERFACE(WPE_TYPE_GESTURE_CONTROLLER, zt_gesture_iface))
+static void zt_gesture_finalize(GObject *o) {
+	g_clear_object(&((ZtGesture *)o)->wpe);
+	G_OBJECT_CLASS(zt_gesture_parent_class)->finalize(o);
+}
+static void zt_gesture_class_init(ZtGestureClass *c) { G_OBJECT_CLASS(c)->finalize = zt_gesture_finalize; }
+static void zt_gesture_init(ZtGesture *g) { (void)g; }
+
+static void gesture_wrap(WPEView *view) {
+	WPEGestureController *wpe = wpe_view_get_gesture_controller(view);
+	if (!wpe || G_TYPE_CHECK_INSTANCE_TYPE(wpe, zt_gesture_get_type())) return;
+	ZtGesture *g = g_object_new(zt_gesture_get_type(), NULL);
+	g->wpe = g_object_ref(wpe);
+	wpe_view_set_gesture_controller(view, WPE_GESTURE_CONTROLLER(g));
+	g_object_unref(g);
+}
+
+
 static WPEScreen *the_screen;	/* one phone, one panel */
 static gint64 last_tick;	/* when the panel last ticked WebKit's clock (ZTB_TRACE) */
 
@@ -1675,6 +1716,7 @@ struct webview *webview_create(struct wl_display *display, struct wl_compositor 
 	g_signal_connect(wv->web, "permission-request", G_CALLBACK(permission_request), wv);
 	wv->view = webkit_web_view_get_wpe_view(wv->web);
 	if (wv->view) {
+		gesture_wrap(wv->view);
 		if (G_TYPE_CHECK_INSTANCE_TYPE(wv->view, zt_view_get_type())) {
 			((ZtView *)wv->view)->wv = wv;
 		} else {
