@@ -388,6 +388,7 @@ static struct {
 	 * where the page has no picture to move; `owed` is the travel not yet
 	 * handed to WebKit, given once a frame */
 	bool pan, pan_fling;
+	bool inner;	/* it moves a box in the page with its own scrolling */
 	double owed, pan_x, pan_y;
 	/* the finger's last few places and times while it pans, and the place
 	 * whose travel WebKit has been given: each vblank the page goes to where
@@ -587,7 +588,7 @@ static void pan_step(void) {
 		S.vel *= pow(DECEL, dt);
 		S.owed += (before + S.vel) / 2 * dt;
 		double at = view ? webview_scroll_y(view) : 0, max = view ? webview_scroll_max(view) : 0;
-		bool edge = (S.vel < 0 && at <= 0.5) || (S.vel > 0 && at >= max - 0.5);
+		bool edge = !S.inner && ((S.vel < 0 && at <= 0.5) || (S.vel > 0 && at >= max - 0.5));
 		if (!view || fabs(S.vel) < 0.02 || edge) {
 			pan_end(view);
 			clock_stop();
@@ -1649,7 +1650,10 @@ static bool touch(int phase, int id, double x, double y, uint32_t time) {
 		}
 		double py = y - cy;
 		boost(1500);
-		if (!S.snap && !S.pulling && S.webkit && fabs(py - S.down_y) > 8 && webview_snap_ready(view)) {
+		/* a box in the page with its own scrolling (YouTube's comments): the
+		 * page's own place, its picture and its ends say nothing about it */
+		bool inner = webview_inner(view);
+		if (!inner && !S.snap && !S.pulling && S.webkit && fabs(py - S.down_y) > 8 && webview_snap_ready(view)) {
 			/* a drag: from here the picture moves, not WebKit */
 			webview_touch_cancel(view);
 			S.webkit = false;
@@ -1664,7 +1668,8 @@ static bool touch(int phase, int id, double x, double y, uint32_t time) {
 		if (!S.snap && !S.pan && !S.pulling && S.webkit && fabs(py - S.down_y) > 8) {
 			double at = webview_scroll_y(view), max = webview_scroll_max(view);
 			bool pull = (py > S.down_y && at <= 0.5) || (py < S.down_y && at >= max - 0.5);
-			if (!pull) {
+			if (!pull || inner) {
+				S.inner = inner;
 				/* a drag with no picture to move: WebKit scrolls it off its
 				 * main thread, a frame at a time */
 				webview_touch_cancel(view);

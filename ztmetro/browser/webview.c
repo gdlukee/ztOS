@@ -94,6 +94,7 @@ struct webview {
 	double direct_bw, direct_bh;	/* the frame on it, in points */
 	double direct_src_y, direct_vis_h;	/* the part of it shown */
 	unsigned prepared_rev;	/* the picture's revision already on the GPU */
+	bool inner;		/* the finger is on something in the page that scrolls by itself */
 	int page_changes;	/* the page script's count of changes to the page */
 	struct wv_delegate d;
 };
@@ -116,7 +117,16 @@ static const char scroll_script[] =
 	"addEventListener('scroll',s,{passive:true});addEventListener('resize',s);"
 	"addEventListener('load',c,true);document.addEventListener('DOMContentLoaded',function(){"
 	"s();try{new MutationObserver(c).observe(document.body||document.documentElement,"
-	"{childList:true,subtree:true,characterData:true});}catch(e){}});})();";
+	"{childList:true,subtree:true,characterData:true});}catch(e){}});"
+	/* a finger on something that scrolls by itself (YouTube's comments), not the page */
+	"addEventListener('touchstart',function(e){try{"
+	"var r=document.scrollingElement||document.documentElement;"
+	"var p=e.composedPath();for(var i=0;i<p.length;i++){var n=p[i];"
+	"if(n===r||n===document.body||n===document)break;"
+	"if(n.nodeType!==1||n.scrollHeight<=n.clientHeight+1)continue;"
+	"var o=getComputedStyle(n).overflowY;if(o==='auto'||o==='scroll'){"
+	"window.webkit.messageHandlers.ztinner.postMessage(1);return;}}"
+	"}catch(e){}},{capture:true,passive:true});})();";
 
 #define SNAP_SCALE	2	/* pixels per point in the picture, at most (the S9's screen has 4) */
 #define SNAP_MAX_PX	(128 * 1024 * 1024)	/* WebKit's full-size picture, at most (bytes): briefly, then a quarter of it is kept */
@@ -234,6 +244,11 @@ static void snap_later(struct webview *wv, int ms) {
 	if (wv->paused || !wv->shown || wv->destroying) return;
 	if (wv->snap_timer) g_source_remove(wv->snap_timer);
 	wv->snap_timer = g_timeout_add(ms, snap_take, wv);
+}
+
+static void inner_message(WebKitUserContentManager *ucm, JSCValue *value, gpointer data) {
+	(void)ucm; (void)value;
+	((struct webview *)data)->inner = true;
 }
 
 static void scroll_message(WebKitUserContentManager *ucm, JSCValue *value, gpointer data) {
@@ -1628,6 +1643,8 @@ struct webview *webview_create(struct wl_display *display, struct wl_compositor 
 	WebKitUserContentManager *ucm = webkit_user_content_manager_new();
 	g_signal_connect(ucm, "script-message-received::ztscroll", G_CALLBACK(scroll_message), wv);
 	webkit_user_content_manager_register_script_message_handler(ucm, "ztscroll", NULL);
+	g_signal_connect(ucm, "script-message-received::ztinner", G_CALLBACK(inner_message), wv);
+	webkit_user_content_manager_register_script_message_handler(ucm, "ztinner", NULL);
 	WebKitUserScript *script = webkit_user_script_new(scroll_script, WEBKIT_USER_CONTENT_INJECT_TOP_FRAME,
 		WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START, NULL, NULL);
 	webkit_user_content_manager_add_script(ucm, script);
@@ -1784,6 +1801,7 @@ void webview_touch_down(struct webview *wv, int id, double x, double y, unsigned
 	finger.x = x;
 	finger.y = y;
 	finger.active = true;
+	if (wv) wv->inner = false;	/* (the page says so again) */
 	touch(wv, WPE_EVENT_TOUCH_DOWN, id, x, y, time);
 }
 
@@ -1846,6 +1864,7 @@ void webview_key(struct webview *wv, const char *utf8) {
 void webview_scroll(struct webview *wv, double dx, double dy) { (void)wv; (void)dx; (void)dy; }
 
 double webview_scroll_y(struct webview *wv) { return wv ? wv->doc_y : 0; }
+bool webview_inner(struct webview *wv) { return wv && wv->inner; }
 double webview_scroll_max(struct webview *wv) { return wv ? wv->doc_max : 0; }
 void webview_overscroll(struct webview *wv, double points) { if (wv) wv->overscroll = points; }
 

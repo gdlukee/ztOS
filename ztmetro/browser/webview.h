@@ -90,6 +90,8 @@ void webview_scroll(struct webview *wv, double dx, double dy);
 /* where WebKit has the page scrolled and how far it goes, in points */
 double webview_scroll_y(struct webview *wv);
 double webview_scroll_max(struct webview *wv);
+/* the finger went down on a box that scrolls by itself, not with the page */
+bool webview_inner(struct webview *wv);
 /* the rubber band: draw the page this many points down (+) or up (-) */
 void webview_overscroll(struct webview *wv, double points);
 /* Scrolling a picture of the whole page instead of the live page: ready when
